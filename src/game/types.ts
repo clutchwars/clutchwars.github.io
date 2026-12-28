@@ -2,13 +2,30 @@ export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'my
 
 export type DifficultyId = 'chill' | 'normal' | 'chaos';
 
+export type HeroId = 'teal_polo_duo' | 'yellow_dress' | 'mikasa_sprinter' | 'rocket_hero' | 'scooter_queen';
+
+export type ArcanaId = 'no_milk' | 'static_season' | 'proof_by_vibes' | 'baner_downhill' | 'art_sketchbook' | 'ghop_echo';
+
+export type UnionId = 'rescue_bouquet' | 'meow_missile' | 'fourier_harmony';
+
+export type ItemTag = 'CLUTCH' | 'MATH' | 'PUNE' | 'ART' | 'FESTIVE';
+
+export type ChallengeId = 'clean_dev' | 'fever_100' | 'win_inverse' | 'double_evo' | 'pillar_wrecker' | 'level_31';
+
 export type EvolutionId =
   | 'collar_storm'
   | 'garba_vortex'
   | 'zero_supernova'
   | 'monsoon_tesla'
   | 'concert_drop'
-  | 'final_verdict';
+  | 'final_verdict'
+  | 'lotus_bloom'
+  | 'laadla_quake'
+  | 'missile_barrage'
+  | 'compass_eclipse'
+  | 'horn_symphony'
+  | 'chalk_meteor'
+  | 'sine_resonance';
 
 export interface EvolutionDef {
   id: EvolutionId;
@@ -80,7 +97,8 @@ export type RelicId =
   | 'superman_mode'
   | 'mandala_blessing'
   | 'krishna_flute'
-  | 'hanuman_resolve';
+  | 'hanuman_resolve'
+  | 'floral_vase';
 
 export type EnemyId =
   | 'fraud_real'
@@ -101,7 +119,7 @@ export type BossId = 'dev' | 'viral' | 'false_infinity' | 'lantern_baron' | 'exa
 
 export type ShrineKind = 'charge' | 'greed' | 'curse' | 'anvil' | 'hot_choc';
 
-export type GameMode = 'title' | 'playing' | 'levelup' | 'chest' | 'anvil' | 'paused' | 'gameover' | 'victory';
+export type GameMode = 'title' | 'playing' | 'levelup' | 'chest' | 'anvil' | 'arcana' | 'paused' | 'gameover' | 'victory';
 
 export interface Vec2 {
   x: number;
@@ -205,7 +223,7 @@ export interface MapDef {
 }
 
 export interface UpgradeChoice {
-  kind: 'weapon' | 'tome' | 'relic' | 'heal' | 'evolution';
+  kind: 'weapon' | 'tome' | 'relic' | 'heal' | 'evolution' | 'union' | 'limit_break';
   id: string;
   name: string;
   subtitle: string;
@@ -218,6 +236,7 @@ export interface UpgradeChoice {
   effectLine: string;
   evoHint?: string;
   evoId?: EvolutionId;
+  unionId?: UnionId;
 }
 
 export interface MetaUpgradeDef {
@@ -241,6 +260,12 @@ export interface VaultLetterDef {
   check: (save: SaveData) => boolean;
 }
 
+export interface RunModifiers {
+  hurry: boolean;
+  hyper: boolean;
+  inverse: boolean;
+}
+
 export interface RunSummary {
   mapId: MapId;
   loopNumber: number;
@@ -258,6 +283,8 @@ export interface RunSummary {
   victory: boolean;
   difficulty?: DifficultyId;
   evolutions?: EvolutionId[];
+  modifiers?: RunModifiers;
+  damageByWeapon?: Partial<Record<WeaponId, number>>;
   damageDone: number;
   weapons: Array<{ id: WeaponId; level: number }>;
   tomes: Array<{ id: TomeId; level: number }>;
@@ -301,6 +328,15 @@ export interface SaveData {
   history: RunSummary[];
   bestLoopEver: number;
   highestCombo: number;
+  redeemedCodes: string[];
+  modifiers: RunModifiers;
+  selectedHero: HeroId;
+  completedChallenges: ChallengeId[];
+  liteFx: boolean;
+  reducedMotion: boolean;
+  leftyControls: boolean;
+  hapticsEnabled: boolean;
+  finaleSeen: boolean;
 }
 
 export interface OwnedWeapon {
@@ -311,6 +347,8 @@ export interface OwnedWeapon {
   evolved?: boolean;
   evolvedId?: EvolutionId;
   evolvedName?: string;
+  limitBreak?: number;
+  unionId?: UnionId;
 }
 
 export interface OwnedTome {
@@ -365,7 +403,7 @@ export interface PlayerState {
   handholdTimer: number;
   confettiTimer: number;
   timer555Acc: number;
-  chaiSpeedTimer: number;
+  hotChocSpeedTimer: number;
   tiffinHealTimer: number;
   fluteTimer: number;
   supermanTimer: number;
@@ -373,7 +411,16 @@ export interface PlayerState {
   scooterDashTimer: number;
   killSpeedTimer: number;
   rerolls: number;
+  banishes: number;
+  locks: number;
   speedBoost: number;
+  bhopStacks: number;
+  bhopTimer: number;
+  arcanas: ArcanaId[];
+  hasFullBelly: boolean;
+  floralVaseTimer: number;
+  activeSets: ItemTag[];
+  midnightCrown: boolean;
 }
 
 export interface EnemyEntity {
@@ -410,6 +457,7 @@ export interface EnemyEntity {
   stackLevel?: number;
   fallSpin?: number;
   cliffFallDrop?: number;
+  riderCount?: number;
 }
 
 export interface BossEntity {
@@ -471,7 +519,6 @@ export interface ProjectileEntity {
   arcGravity?: number;
   aoeRadius?: number;
   waveAmp?: number;
-  waveOriginY?: number;
   homing?: number;
   pullVortex?: boolean;
   isCrit?: boolean;
@@ -494,7 +541,7 @@ export interface PickupEntity {
 
 export interface ShrineEntity {
   uid: number;
-  kind: ShrineKind;
+  kind: ShrineKind | 'tiffin_pod' | 'boss_portal';
   x: number;
   y: number;
   radius: number;
@@ -518,6 +565,25 @@ export type PlatformStyle =
   | 'stone_plaza'
   | 'sky_terrace';
 
+export type PlatformShape =
+  | 'rect'
+  | 'octagon'
+  | 'circle'
+  | 'organic_slab'
+  | 'arch_bridge'
+  | 'pagoda_eaves'
+  | 'diamond';
+
+export type PlatformTexture =
+  | 'moss_stone'
+  | 'wood_planks'
+  | 'terracotta_brick'
+  | 'cobble_paver'
+  | 'veined_marble'
+  | 'roof_tiles'
+  | 'pastel_concrete'
+  | 'glass_grid';
+
 export interface PlatformEntity {
   uid: number;
   x: number;
@@ -528,10 +594,13 @@ export interface PlatformEntity {
   baseZ?: number; // Resting base elevation (0 for ground, 50 for 2nd story, 100 for 3rd story!)
   tier?: 1 | 2 | 3;
   style?: PlatformStyle;
+  shape?: PlatformShape;
+  texture?: PlatformTexture;
   rampSide: 'south' | 'west' | 'east' | 'none';
   rampFromZ?: number; // Stair bottom elevation (defaults to baseZ ?? 0)
   rampOffsetX?: number; // Horizontal shift for south stairs
   rampWidth?: number; // Optional custom stair width
+  rampLen?: number; // Optional custom stair length (defaults to 46)
   topColor: string;
   sideColor: string;
   trimColor: string;
@@ -582,6 +651,7 @@ export interface TelegraphZone {
   y: number;
   x2?: number;
   y2?: number;
+  z?: number;
   radius: number;
   timer: number;
   duration: number;
@@ -593,6 +663,7 @@ export interface TelegraphZone {
 
 export interface LightningArc {
   points: Vec2[];
+  z?: number;
   life: number;
   maxLife: number;
   color: string;
@@ -658,5 +729,7 @@ export interface ChestReward {
   color: string;
   isJackpot?: boolean;
   jackpotBonusCoins?: number;
+  slotCount?: 1 | 3 | 5;
+  bonusDrops?: Array<{ icon: string; name: string; color: string; cutout?: string; valueText: string }>;
   reelItems?: Array<{ name: string; icon: string; cutout?: string; color: string; rarity: Rarity }>;
 }

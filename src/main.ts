@@ -27,16 +27,12 @@ const CUTOUT_PATHS = [
   './assets/cutouts/osho-garden.jpg',
   './assets/cutouts/fc-road-pune.jpg',
   './assets/cutouts/painting-mandala.jpg',
+  './assets/cutouts/painting-lotus-pot.jpg',
   './assets/cutouts/painting-krishna.jpg',
   './assets/cutouts/painting-hanuman.jpg',
   './assets/cutouts/dev-face.png',
   './assets/cutouts/viral-face.png',
   './assets/cutouts/trio-friends.jpg',
-  './assets/maps/bhs-map.jpg',
-  './assets/maps/osho-map.jpg',
-  './assets/maps/fc-road-map.jpg',
-  './assets/maps/europe-map.jpg',
-  './assets/maps/phoenix-map.jpg',
 ];
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -44,12 +40,37 @@ const uiRoot = document.getElementById('ui-root') as HTMLElement;
 const ctx = canvas.getContext('2d')!;
 
 const save = loadSave();
+if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches && !save.reducedMotion) {
+  save.reducedMotion = true;
+}
+const applyComfortClasses = (): void => {
+  document.body.classList.toggle('reduced-motion', save.reducedMotion);
+  document.body.classList.toggle('lefty-controls', save.leftyControls);
+};
+applyComfortClasses();
+
+let wakeLockSentinel: { release?: () => Promise<void> } | null = null;
+const updateWakeLock = async (active: boolean): Promise<void> => {
+  try {
+    const wl = (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release?: () => Promise<void> }> } }).wakeLock;
+    if (active && wl && !wakeLockSentinel) {
+      wakeLockSentinel = await wl.request('screen');
+    } else if (!active && wakeLockSentinel) {
+      await wakeLockSentinel.release?.();
+      wakeLockSentinel = null;
+    }
+  } catch {
+    // Ignore wake lock failures on unsupported browsers
+  }
+};
+
 const sound = new SoundEngine();
 sound.setMuted(save.muted);
 sound.setMusicEnabled(save.musicEnabled);
 
 const renderer = new GameRenderer();
 renderer.preload(CUTOUT_PATHS);
+renderer.ensureMapLoaded('bhs');
 
 let ui!: GameUI;
 let modalOpenedAt = 0;
@@ -67,11 +88,21 @@ const engine = new GameEngine(save, {
     if (mode !== 'playing' && mode !== 'title') {
       modalOpenedAt = performance.now();
     }
+    if (mode !== 'playing') {
+      resetInputs();
+    }
     ui?.render();
     if (engine.mode === 'playing') {
       sound.startMusic();
-    } else if (engine.mode === 'title' || engine.mode === 'gameover' || engine.mode === 'victory') {
+      void updateWakeLock(true);
+    } else if (
+      engine.mode === 'title' ||
+      engine.mode === 'paused' ||
+      engine.mode === 'gameover' ||
+      engine.mode === 'victory'
+    ) {
       sound.stopMusic();
+      void updateWakeLock(false);
     }
   },
   onSound: (kind, pitch) => {
@@ -106,6 +137,24 @@ const engine = new GameEngine(save, {
   onDiscovery: (kind, id) => {
     recordDiscovery(save, kind, id);
   },
+  onPersist: () => {
+    persistSave(save);
+    applyComfortClasses();
+    resize();
+  },
+  onHaptic: (ms) => {
+    if (save.hapticsEnabled && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(ms);
+      } catch {
+        // Ignore on unsupported devices
+      }
+    }
+  },
+  onMapTransition: (mapId) => {
+    renderer.ensureMapLoaded(mapId);
+    sound.setMusicKey(MAPS[mapId].musicKey, mapId);
+  },
   onRunEnd: (summary) => {
     recordRunSummary(save, summary);
     ui?.setLastSummary(summary);
@@ -114,6 +163,7 @@ const engine = new GameEngine(save, {
 
 const startRun = (mapId: MapId) => {
   sound.unlock();
+  renderer.ensureMapLoaded(mapId);
   sound.setMusicKey(MAPS[mapId].musicKey, mapId);
   sound.setBossActive(false);
   engine.startRun(mapId);
@@ -151,7 +201,7 @@ ui = new GameUI(uiRoot, engine, save, {
 
 // ---- RESPONSIVE DPR CANVAS ----
 function resize(): void {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = save.liteFx ? 1 : Math.min(2, window.devicePixelRatio || 1);
   const w = window.innerWidth;
   const h = window.innerHeight;
   canvas.width = Math.round(w * dpr);
@@ -166,7 +216,33 @@ resize();
 
 // ---- KEYBOARD CONTROLS (Laptop support!) ----
 const keys = new Set<string>();
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  );
+}
+function resetInputs(): void {
+  keys.clear();
+  pendingInput.moveX = 0;
+  pendingInput.moveY = 0;
+  pendingInput.jumpPressed = false;
+  pendingInput.jumpHeld = false;
+  pendingInput.dashPressed = false;
+  pendingInput.ultPressed = false;
+  joyPointerId = null;
+  joyVecX = 0;
+  joyVecY = 0;
+  destroyJoyVisuals();
+}
+
+// iOS Safari unlock fallback on touchend/click
+document.addEventListener('touchend', () => sound.unlock(), { passive: true, once: true });
+document.addEventListener('click', () => sound.unlock(), { passive: true, once: true });
+
 window.addEventListener('keydown', (e) => {
+  if (isTypingTarget(e.target)) return;
   sound.unlock();
   const k = e.key.toLowerCase();
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
@@ -182,6 +258,11 @@ window.addEventListener('keydown', (e) => {
   } else if (engine.mode === 'paused' && !e.repeat && (k === 'escape' || k === 'p')) {
     engine.setMode('playing');
   } else if (engine.mode === 'chest' && modalReady && (k === ' ' || k === 'enter' || k === 'escape')) {
+    const chestFrame = document.querySelector('#chest-frame');
+    if (chestFrame?.classList.contains('spinning') && k !== 'escape') {
+      (document.querySelector('#btn-chest-ok') as HTMLButtonElement | null)?.click();
+      return;
+    }
     engine.pendingChestReward = null;
     engine.setMode('playing');
   } else if (engine.mode === 'anvil' && modalReady && k === 'escape') {
@@ -203,8 +284,10 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => {
+  if (isTypingTarget(e.target)) return;
   keys.delete(e.key.toLowerCase());
 });
+window.addEventListener('blur', resetInputs);
 
 // ---- FLOATING THUMB JOYSTICK (Phone-first!) ----
 let joyPointerId: number | null = null;
@@ -225,8 +308,8 @@ function destroyJoyVisuals(): void {
 canvas.addEventListener('pointerdown', (e) => {
   sound.unlock();
   if (engine.mode !== 'playing' || joyPointerId !== null) return;
-  // Activate floating joystick anywhere on left 60% of the screen!
-  if (e.clientX > window.innerWidth * 0.62) return;
+  // Activate floating joystick on dominant thumb side (flips for Lefty mode!)
+  if (save.leftyControls ? e.clientX < window.innerWidth * 0.38 : e.clientX > window.innerWidth * 0.62) return;
   joyPointerId = e.pointerId;
   joyOriginX = e.clientX;
   joyOriginY = e.clientY;
@@ -271,10 +354,20 @@ window.addEventListener('pointerup', endJoy);
 window.addEventListener('pointercancel', endJoy);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && engine.mode === 'playing') {
-    engine.setMode('paused');
+  if (document.hidden) {
+    resetInputs();
+    sound.stopMusic();
+    void updateWakeLock(false);
+    if (engine.mode === 'playing') engine.setMode('paused');
   }
 });
+
+// Register offline PWA service worker in production builds (GitHub Pages!)
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
 
 // Expose subtle debug hook for automated browser playtesting (no cheat buttons in UI!)
 (window as unknown as { __CLUTCHWARS__: { engine: GameEngine; save: typeof save } }).__CLUTCHWARS__ = {

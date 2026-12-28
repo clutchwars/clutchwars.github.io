@@ -8,7 +8,318 @@ const HALF_WORLD = WORLD_SIZE / 2;
 
 export class GameRenderer {
   private images = new Map<string, HTMLImageElement>();
+  private patterns = new Map<string, CanvasPattern | null>();
+  private patternsReady = false;
   private ink = '#241430';
+  private terrainInk = 'rgba(66, 42, 60, 0.72)';
+
+  private ensurePatterns(ctx: CanvasRenderingContext2D): void {
+    if (this.patternsReady) return;
+    this.patternsReady = true;
+
+    const make = (size: number, draw: (c: CanvasRenderingContext2D, s: number) => void): CanvasPattern | null => {
+      const off = document.createElement('canvas');
+      off.width = size;
+      off.height = size;
+      const octx = off.getContext('2d');
+      if (!octx) return null;
+      draw(octx, size);
+      return ctx.createPattern(off, 'repeat');
+    };
+
+    const hash = (n: number) => {
+      const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+
+    // 1) Mossy organic garden stone (Osho slabs & stepping rocks)
+    this.patterns.set('moss_stone', make(128, (c, s) => {
+      c.fillStyle = '#dde5cc';
+      c.fillRect(0, 0, s, s);
+      // Soft watercolor pigment washes
+      for (let i = 0; i < 14; i++) {
+        const px = hash(i * 3) * s;
+        const py = hash(i * 3 + 1) * s;
+        const r = 18 + hash(i * 3 + 2) * 26;
+        c.fillStyle = i % 2 === 0 ? 'rgba(132, 169, 108, 0.16)' : 'rgba(245, 241, 224, 0.34)';
+        c.beginPath(); c.arc(px, py, r, 0, Math.PI * 2); c.fill();
+      }
+      // Irregular rounded flagstones
+      const stones = [
+        [10, 8, 48, 36], [64, 12, 54, 34],
+        [4, 52, 38, 38], [48, 50, 46, 36], [98, 52, 28, 34],
+        [14, 94, 52, 30], [72, 92, 50, 32],
+      ];
+      for (let i = 0; i < stones.length; i++) {
+        const [x, y, w, h] = stones[i]!;
+        c.fillStyle = i % 3 === 0 ? 'rgba(255,252,240,0.45)' : i % 3 === 1 ? 'rgba(196,208,178,0.38)' : 'rgba(220,224,200,0.4)';
+        c.strokeStyle = 'rgba(92, 104, 76, 0.32)';
+        c.lineWidth = 1.6;
+        c.beginPath(); c.roundRect(x, y, w, h, 10); c.fill(); c.stroke();
+      }
+      // Subtle moss flecks & stone grain
+      for (let i = 0; i < 42; i++) {
+        c.fillStyle = i % 3 === 0 ? 'rgba(101, 163, 13, 0.22)' : 'rgba(71, 85, 58, 0.14)';
+        c.beginPath();
+        c.arc(hash(i * 7 + 99) * s, hash(i * 7 + 100) * s, 1 + hash(i) * 2.2, 0, Math.PI * 2);
+        c.fill();
+      }
+    }));
+
+    // 2) Warm cedar wood planks (Osho footbridges, bamboo decks, BHS rooftop bar)
+    this.patterns.set('wood_planks', make(128, (c, s) => {
+      c.fillStyle = '#e8d0ad';
+      c.fillRect(0, 0, s, s);
+      const rows = 6;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        const y = r * rh;
+        const tone = hash(r * 11 + 5);
+        c.fillStyle = tone > 0.66 ? 'rgba(180, 128, 76, 0.22)' : tone > 0.33 ? 'rgba(255, 240, 212, 0.28)' : 'rgba(154, 108, 66, 0.14)';
+        c.fillRect(0, y, s, rh);
+        // Wavy organic wood grain fibers
+        c.strokeStyle = 'rgba(116, 74, 40, 0.18)';
+        c.lineWidth = 1;
+        for (let g = 0; g < 3; g++) {
+          const gy = y + 4 + g * 6 + hash(r + g * 5) * 2;
+          c.beginPath();
+          c.moveTo(0, gy);
+          c.bezierCurveTo(s * 0.3, gy + (hash(r + g) - 0.5) * 4, s * 0.7, gy - (hash(r * 2 + g) - 0.5) * 4, s, gy);
+          c.stroke();
+        }
+        // Plank horizontal seam
+        c.strokeStyle = 'rgba(84, 52, 28, 0.32)';
+        c.lineWidth = 1.4;
+        c.beginPath(); c.moveTo(0, y); c.lineTo(s, y); c.stroke();
+        // Staggered vertical plank end joint + iron nails
+        const jx = ((r * 47 + 22) % (s - 18)) + 9;
+        c.beginPath(); c.moveTo(jx, y); c.lineTo(jx, y + rh); c.stroke();
+        c.fillStyle = 'rgba(62, 42, 28, 0.45)';
+        c.beginPath();
+        c.arc(jx - 4, y + 5, 1.3, 0, Math.PI * 2);
+        c.arc(jx - 4, y + rh - 5, 1.3, 0, Math.PI * 2);
+        c.arc(jx + 4, y + 5, 1.3, 0, Math.PI * 2);
+        c.arc(jx + 4, y + rh - 5, 1.3, 0, Math.PI * 2);
+        c.fill();
+      }
+    }));
+
+    // 3) Handmade terracotta brick (FC Road verandas, Europe galleries, BHS food stalls)
+    this.patterns.set('terracotta_brick', make(96, (c, s) => {
+      c.fillStyle = '#f2dfd0';
+      c.fillRect(0, 0, s, s);
+      const rows = 6;
+      const cols = 3;
+      const rh = s / rows;
+      const cw = s / cols;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * (cw * 0.5);
+        for (let col = -1; col <= cols; col++) {
+          const x = col * cw + off;
+          const y = r * rh;
+          const t = hash(r * 13 + col * 7);
+          c.fillStyle = t > 0.65 ? 'rgba(204, 118, 86, 0.36)' : t > 0.3 ? 'rgba(226, 152, 112, 0.28)' : 'rgba(182, 98, 72, 0.28)';
+          c.strokeStyle = 'rgba(120, 68, 48, 0.22)';
+          c.lineWidth = 1.1;
+          c.beginPath();
+          c.roundRect(x + 1.5, y + 1.5, cw - 3, rh - 3, 2.5);
+          c.fill(); c.stroke();
+        }
+      }
+      // Fine clay speckles
+      for (let i = 0; i < 32; i++) {
+        c.fillStyle = 'rgba(110, 58, 38, 0.14)';
+        c.fillRect(hash(i * 5) * s, hash(i * 5 + 1) * s, 2, 2);
+      }
+    }));
+
+    // 4) Rounded pastel cobblestones (BHS plazas, Europe courtyards, FC quad)
+    this.patterns.set('cobble_paver', make(96, (c, s) => {
+      c.fillStyle = '#e7dfd5';
+      c.fillRect(0, 0, s, s);
+      const rows = 4;
+      const cols = 4;
+      const rh = s / rows;
+      const cw = s / cols;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * (cw * 0.5);
+        for (let col = -1; col <= cols; col++) {
+          const x = col * cw + off + 2;
+          const y = r * rh + 2;
+          const t = hash(r * 17 + col * 9);
+          c.fillStyle = t > 0.6 ? 'rgba(255, 250, 244, 0.62)' : t > 0.28 ? 'rgba(218, 206, 198, 0.48)' : 'rgba(202, 186, 204, 0.34)';
+          c.strokeStyle = 'rgba(98, 76, 86, 0.26)';
+          c.lineWidth = 1.2;
+          c.beginPath();
+          c.roundRect(x, y, cw - 4, rh - 4, 6);
+          c.fill(); c.stroke();
+          // Tiny curved specular bevel
+          c.strokeStyle = 'rgba(255,255,255,0.5)';
+          c.lineWidth = 1;
+          c.beginPath(); c.moveTo(x + 5, y + 3); c.lineTo(x + cw - 11, y + 3); c.stroke();
+        }
+      }
+    }));
+
+    // 5) Veined luxury marble (Phoenix Mall atriums, BHS sky club)
+    this.patterns.set('veined_marble', make(128, (c, s) => {
+      c.fillStyle = '#f2fafb';
+      c.fillRect(0, 0, s, s);
+      // Soft diagonal mineral clouds
+      const g = c.createLinearGradient(0, 0, s, s);
+      g.addColorStop(0, 'rgba(186, 230, 236, 0.28)');
+      g.addColorStop(0.5, 'rgba(255, 255, 255, 0.4)');
+      g.addColorStop(1, 'rgba(203, 213, 225, 0.26)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, s, s);
+      // Organic branching veins
+      c.strokeStyle = 'rgba(94, 148, 158, 0.22)';
+      c.lineWidth = 1.5;
+      c.beginPath();
+      c.moveTo(0, 28); c.bezierCurveTo(38, 18, 62, 62, 128, 44);
+      c.moveTo(46, 40); c.quadraticCurveTo(68, 86, 98, 128);
+      c.moveTo(12, 120); c.bezierCurveTo(44, 96, 84, 108, 128, 86);
+      c.stroke();
+      // Subtle hairline gold grout tiles
+      c.strokeStyle = 'rgba(202, 168, 92, 0.26)';
+      c.lineWidth = 1.1;
+      c.strokeRect(0, 0, s / 2, s / 2);
+      c.strokeRect(s / 2, 0, s / 2, s / 2);
+      c.strokeRect(0, s / 2, s / 2, s / 2);
+      c.strokeRect(s / 2, s / 2, s / 2, s / 2);
+    }));
+
+    // 6) Scalloped roof tiles (Pagoda eaves, Europe terracotta villas, FC lofts)
+    this.patterns.set('roof_tiles', make(64, (c, s) => {
+      c.fillStyle = '#e7b59a';
+      c.fillRect(0, 0, s, s);
+      const rows = 4;
+      const cols = 4;
+      const rh = s / rows;
+      const cw = s / cols;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * (cw * 0.5);
+        for (let col = -1; col <= cols; col++) {
+          const cx = col * cw + off + cw / 2;
+          const cy = r * rh;
+          c.fillStyle = (r + col) % 2 === 0 ? 'rgba(255, 240, 224, 0.28)' : 'rgba(156, 84, 62, 0.2)';
+          c.strokeStyle = 'rgba(92, 46, 36, 0.34)';
+          c.lineWidth = 1.2;
+          c.beginPath();
+          c.moveTo(cx - cw / 2, cy);
+          c.lineTo(cx - cw / 2, cy + rh * 0.55);
+          c.arc(cx, cy + rh * 0.55, cw / 2, Math.PI, 0, true);
+          c.lineTo(cx + cw / 2, cy);
+          c.closePath();
+          c.fill(); c.stroke();
+        }
+      }
+    }));
+
+    // 7) Terrazzo / speckled pastel concrete (BHS Metro, FC Skywalk)
+    this.patterns.set('pastel_concrete', make(96, (c, s) => {
+      c.fillStyle = '#ece6f0';
+      c.fillRect(0, 0, s, s);
+      for (let i = 0; i < 60; i++) {
+        const cols = ['rgba(148,118,176,0.2)', 'rgba(255,255,255,0.55)', 'rgba(244,114,182,0.16)', 'rgba(100,116,139,0.15)'];
+        c.fillStyle = cols[i % cols.length]!;
+        const x = hash(i * 9) * s;
+        const y = hash(i * 9 + 1) * s;
+        c.beginPath();
+        c.arc(x, y, 1 + hash(i * 9 + 2) * 2.4, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.strokeStyle = 'rgba(98, 82, 118, 0.14)';
+      c.lineWidth = 1;
+      c.strokeRect(0, 0, s, s);
+    }));
+
+    // 8) Skylight glass pane grid (Phoenix Mall upper decks & catwalks)
+    this.patterns.set('glass_grid', make(96, (c, s) => {
+      c.fillStyle = '#dff6fa';
+      c.fillRect(0, 0, s, s);
+      // Soft sky gloss bands
+      c.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      c.beginPath();
+      c.moveTo(0, 0); c.lineTo(34, 0); c.lineTo(0, 34); c.closePath(); c.fill();
+      c.beginPath();
+      c.moveTo(s, 0); c.lineTo(s, 28); c.lineTo(28, s); c.lineTo(0, s); c.lineTo(s - 28, 0); c.closePath();
+      c.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      c.fill();
+      c.strokeStyle = 'rgba(14, 116, 144, 0.24)';
+      c.lineWidth = 1.6;
+      c.strokeRect(0, 0, s / 2, s / 2);
+      c.strokeRect(s / 2, 0, s / 2, s / 2);
+      c.strokeRect(0, s / 2, s / 2, s / 2);
+      c.strokeRect(s / 2, s / 2, s / 2, s / 2);
+    }));
+  }
+
+  private tracePlatformShape(
+    ctx: CanvasRenderingContext2D,
+    shape: NonNullable<GameEngine['platforms'][number]['shape']>,
+    hw: number,
+    hh: number
+  ): void {
+    ctx.beginPath();
+    if (shape === 'circle') {
+      ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2);
+    } else if (shape === 'octagon') {
+      const cx = Math.min(hw * 0.42, 34);
+      const cy = Math.min(hh * 0.42, 30);
+      ctx.moveTo(-hw + cx, -hh);
+      ctx.lineTo(hw - cx, -hh);
+      ctx.lineTo(hw, -hh + cy);
+      ctx.lineTo(hw, hh - cy);
+      ctx.lineTo(hw - cx, hh);
+      ctx.lineTo(-hw + cx, hh);
+      ctx.lineTo(-hw, hh - cy);
+      ctx.lineTo(-hw, -hh + cy);
+      ctx.closePath();
+    } else if (shape === 'diamond') {
+      const dx = Math.min(hw * 0.34, 28);
+      const dy = Math.min(hh * 0.34, 24);
+      ctx.moveTo(-hw + dx, -hh);
+      ctx.lineTo(hw - dx, -hh);
+      ctx.lineTo(hw, -dy * 0.35);
+      ctx.lineTo(hw - dx * 0.2, hh - dy * 0.3);
+      ctx.lineTo(hw - dx, hh);
+      ctx.lineTo(-hw + dx, hh);
+      ctx.lineTo(-hw + dx * 0.2, hh - dy * 0.3);
+      ctx.lineTo(-hw, -dy * 0.35);
+      ctx.closePath();
+    } else if (shape === 'organic_slab') {
+      // Hand-carved mossy garden boulder slab with soft uneven scalloped curves!
+      ctx.moveTo(-hw * 0.72, -hh * 0.96);
+      ctx.quadraticCurveTo(0, -hh * 1.12, hw * 0.72, -hh * 0.92);
+      ctx.quadraticCurveTo(hw * 1.08, -hh * 0.45, hw * 0.96, hh * 0.22);
+      ctx.quadraticCurveTo(hw * 0.88, hh * 1.0, hw * 0.36, hh * 0.98);
+      ctx.quadraticCurveTo(-hw * 0.12, hh * 1.08, -hw * 0.62, hh * 0.94);
+      ctx.quadraticCurveTo(-hw * 1.08, hh * 0.56, -hw * 0.96, -hh * 0.18);
+      ctx.quadraticCurveTo(-hw * 1.04, -hh * 0.82, -hw * 0.72, -hh * 0.96);
+      ctx.closePath();
+    } else if (shape === 'pagoda_eaves') {
+      // Flared upturned sweeping roof eaves!
+      const flare = 12;
+      ctx.moveTo(-hw - flare, -hh - 4);
+      ctx.quadraticCurveTo(0, -hh + 10, hw + flare, -hh - 4);
+      ctx.quadraticCurveTo(hw + 2, 0, hw + flare, hh + 6);
+      ctx.quadraticCurveTo(0, hh - 4, -hw - flare, hh + 6);
+      ctx.quadraticCurveTo(-hw - 2, 0, -hw - flare, -hh - 4);
+      ctx.closePath();
+    } else if (shape === 'arch_bridge') {
+      // Gently bowed curved bridge deck!
+      const bow = 8;
+      ctx.moveTo(-hw, -hh + 4);
+      ctx.quadraticCurveTo(0, -hh - bow, hw, -hh + 4);
+      ctx.lineTo(hw, hh + 2);
+      ctx.quadraticCurveTo(0, hh - bow * 0.6, -hw, hh + 2);
+      ctx.closePath();
+    } else {
+      // Architectural chamfered terrace (NOT a plain rounded bubble box!)
+      ctx.roundRect(-hw, -hh, hw * 2, hh * 2, 8);
+    }
+  }
 
   preload(paths: string[]): void {
     for (const p of paths) {
@@ -17,6 +328,14 @@ export class GameRenderer {
       img.src = p;
       this.images.set(p, img);
     }
+  }
+
+  ensureMapLoaded(mapId: GameEngine['mapId']): void {
+    const path = this.getMapArtPath(mapId);
+    if (this.images.has(path)) return;
+    const img = new Image();
+    img.src = path;
+    this.images.set(path, img);
   }
 
   private getImg(path?: string): HTMLImageElement | null {
@@ -125,6 +444,20 @@ export class GameRenderer {
     // Soft atmospheric vignette & dappled screen-space light so center pops!
     this.drawAtmosphere(ctx, engine, w, h, timeNow);
 
+    // Inverse Mode (-ℤ) cool twilight tint filter!
+    if (engine.save.modifiers?.inverse) {
+      ctx.fillStyle = 'rgba(56, 26, 94, 0.22)';
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Combo Fever golden rim shimmer!
+    if (engine.mode === 'playing' && engine.feverTier >= 1) {
+      const fa = (engine.feverTier >= 3 ? 0.55 : engine.feverTier === 2 ? 0.36 : 0.2) * (0.75 + Math.sin(timeNow * 8) * 0.25);
+      ctx.strokeStyle = engine.feverTier >= 3 ? `rgba(245, 158, 11, ${fa})` : `rgba(251, 191, 36, ${fa})`;
+      ctx.lineWidth = engine.feverTier >= 3 ? 10 : 6;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+    }
+
     // Low-HP pulsing danger rim!
     if (engine.mode === 'playing' && engine.player.hp / engine.player.maxHp < 0.35) {
       const pulse = 0.14 + Math.sin(timeNow * 7) * 0.08;
@@ -143,9 +476,10 @@ export class GameRenderer {
       ctx.strokeRect(5, 5, w - 10, h - 10);
     }
 
-    // Off-screen edge arrows pointing toward Shrines & Bosses
+    // Off-screen edge arrows pointing toward Shrines & Bosses + Mini-Map Radar
     if (engine.mode === 'playing') {
       this.drawIndicators(ctx, engine, w, h);
+      this.drawMiniMap(ctx, engine, w, h, timeNow);
     }
 
     // Full-screen impact flash (Static Shock / INT_MAX / Boss kill!)
@@ -171,6 +505,7 @@ export class GameRenderer {
 
   private drawFloorPattern(ctx: CanvasRenderingContext2D, engine: GameEngine, w: number, h: number, t: number): void {
     const mapArt = this.getImg(this.getMapArtPath(engine.mapId));
+    if (!mapArt) this.ensureMapLoaded(engine.mapId);
     if (mapArt) {
       // Soft outer bleed beyond arena bounds so wide screens never show hard edges
       ctx.fillStyle = MAPS[engine.mapId].bgSecondary;
@@ -219,7 +554,8 @@ export class GameRenderer {
       for (let y = minY; y <= maxY; y += step) {
         const off = (Math.floor(y / step) & 1) * (step * 0.5);
         for (let x = minX - step; x <= maxX; x += step) {
-          ctx.fillStyle = ((x + y) & 1) ? 'rgba(255, 244, 214, 0.38)' : 'rgba(245, 208, 150, 0.16)';
+          const checker = (Math.floor(x / step) + Math.floor(y / step)) & 1;
+          ctx.fillStyle = checker ? 'rgba(255, 244, 214, 0.38)' : 'rgba(245, 208, 150, 0.16)';
           ctx.beginPath();
           ctx.roundRect(x + off + 3, y + 3, step - 6, step - 6, 12);
           ctx.fill();
@@ -882,6 +1218,7 @@ export class GameRenderer {
   }
 
   private drawPlatformsByTier(ctx: CanvasRenderingContext2D, engine: GameEngine, tier: 1 | 2 | 3, t: number): void {
+    this.ensurePatterns(ctx);
     const sorted = engine.platforms
       .filter((p) => (p.tier ?? 1) === tier)
       .sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2));
@@ -898,6 +1235,9 @@ export class GameRenderer {
       const topZ = pl.height;
       const wallH = Math.max(20, topZ - baseZ);
       const style = pl.style ?? 'cafe_awning';
+      const shape = pl.shape ?? (style === 'bridge' ? 'arch_bridge' : 'rect');
+      const texKey = pl.texture ?? (style === 'bamboo_deck' ? 'wood_planks' : style === 'brick_veranda' ? 'terracotta_brick' : style === 'glass_atrium' ? 'glass_grid' : 'cobble_paver');
+      const texPat = this.patterns.get(texKey) ?? null;
       const awning = pl.awningColor ?? '#ff7aa8';
       const isTier3 = tier === 3;
       const playerOnThis =
@@ -908,354 +1248,388 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(pl.x, pl.y);
 
-      // Soft cast shadow onto the deck/ground directly beneath this story!
-      ctx.fillStyle = baseZ > 0 ? 'rgba(36, 20, 48, 0.17)' : 'rgba(36, 20, 48, 0.22)';
-      ctx.beginPath();
-      ctx.roundRect(-hw + 8, -hh + 10 - baseZ, pl.w + 4, pl.h + 6, 16);
+      // 1) Soft organic ground cast shadow matching the TRUE silhouette!
+      ctx.save();
+      ctx.translate(7, 10 - baseZ);
+      ctx.fillStyle = baseZ > 0 ? 'rgba(54, 34, 48, 0.16)' : 'rgba(48, 36, 52, 0.2)';
+      this.tracePlatformShape(ctx, shape, hw + 2, hh + 2);
       ctx.fill();
+      ctx.restore();
 
-      // ---- 1) VERTICAL EXTRUDED WALL FACE (from -baseZ up to -topZ!) ----
+      // 2) TRUE SHAPE-MATCHING 3D EXTRUDED WALL FACE (from -baseZ up to -topZ!)
       const wallTopY = hh - topZ;
       const wallBotY = hh - baseZ;
+      const wallGrad = ctx.createLinearGradient(-hw, wallTopY, hw, wallBotY);
+      wallGrad.addColorStop(0, pl.sideColor);
+      wallGrad.addColorStop(1, 'rgba(62, 42, 58, 0.82)');
 
-      if (style === 'bridge') {
-        // Truss arches underneath long overpass bridge!
-        const archGrad = ctx.createLinearGradient(0, wallTopY, 0, wallBotY);
-        archGrad.addColorStop(0, pl.sideColor);
-        archGrad.addColorStop(1, 'rgba(46, 30, 58, 0.82)');
-        ctx.fillStyle = archGrad;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.roundRect(-hw, wallTopY - 4, pl.w, wallH + 6, [0, 0, 12, 12]);
-        ctx.fill();
-        ctx.stroke();
+      ctx.save();
+      ctx.beginPath();
+      if (shape === 'circle' || shape === 'organic_slab') {
+        // Curved cylindrical / boulder extrusion wrapping seamlessly from deck equator down!
+        ctx.ellipse(0, -topZ, hw, hh, 0, 0, Math.PI, false);
+        ctx.lineTo(-hw, -baseZ);
+        ctx.ellipse(0, -baseZ, hw, hh, 0, Math.PI, 0, true);
+        ctx.closePath();
+      } else if (shape === 'octagon') {
+        const cx = Math.min(hw * 0.42, 34);
+        const cy = Math.min(hh * 0.42, 30);
+        ctx.moveTo(-hw, hh - cy - topZ);
+        ctx.lineTo(-hw + cx, hh - topZ);
+        ctx.lineTo(hw - cx, hh - topZ);
+        ctx.lineTo(hw, hh - cy - topZ);
+        ctx.lineTo(hw, hh - cy - baseZ);
+        ctx.lineTo(hw - cx, hh - baseZ);
+        ctx.lineTo(-hw + cx, hh - baseZ);
+        ctx.lineTo(-hw, hh - cy - baseZ);
+        ctx.closePath();
+      } else if (shape === 'diamond') {
+        const dx = Math.min(hw * 0.34, 28);
+        const dy = Math.min(hh * 0.34, 24);
+        ctx.moveTo(-hw, -dy * 0.35 - topZ);
+        ctx.lineTo(-hw + dx * 0.2, hh - dy * 0.3 - topZ);
+        ctx.lineTo(-hw + dx, hh - topZ);
+        ctx.lineTo(hw - dx, hh - topZ);
+        ctx.lineTo(hw - dx * 0.2, hh - dy * 0.3 - topZ);
+        ctx.lineTo(hw, -dy * 0.35 - topZ);
+        ctx.lineTo(hw, -dy * 0.35 - baseZ);
+        ctx.lineTo(hw - dx * 0.2, hh - dy * 0.3 - baseZ);
+        ctx.lineTo(hw - dx, hh - baseZ);
+        ctx.lineTo(-hw + dx, hh - baseZ);
+        ctx.lineTo(-hw + dx * 0.2, hh - dy * 0.3 - baseZ);
+        ctx.lineTo(-hw, -dy * 0.35 - baseZ);
+        ctx.closePath();
+      } else if (shape === 'arch_bridge') {
+        ctx.moveTo(-hw, wallTopY - 2);
+        ctx.quadraticCurveTo(0, wallTopY - 12, hw, wallTopY - 2);
+        ctx.lineTo(hw, wallBotY + 2);
+        ctx.lineTo(-hw, wallBotY + 2);
+        ctx.closePath();
+      } else {
+        ctx.roundRect(-hw, wallTopY - 6, pl.w, wallH + 8, [0, 0, 10, 10]);
+      }
 
-        // Cut-out pastel bridge arches along the span!
+      ctx.fillStyle = wallGrad;
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+
+      // Overlay tactile material pattern lightly across vertical wall!
+      if (texPat) {
+        ctx.globalAlpha = texKey === 'wood_planks' || texKey === 'terracotta_brick' ? 0.42 : 0.26;
+        ctx.fillStyle = texPat;
+        ctx.fillRect(-hw - 12, wallTopY - hh, pl.w + 24, hh * 2 + wallH + 16);
+        ctx.globalAlpha = 1;
+      }
+
+      // Directional 3-face shading (left lit, right gently cooled!)
+      ctx.fillStyle = 'rgba(255, 248, 232, 0.16)';
+      ctx.fillRect(-hw - 4, wallTopY - 12, pl.w * 0.38, wallH + hh + 12);
+      ctx.fillStyle = 'rgba(42, 24, 48, 0.18)';
+      ctx.fillRect(hw * 0.32, wallTopY - 12, pl.w * 0.72, wallH + hh + 12);
+
+      // Unique wall cutout architecture!
+      if (shape === 'arch_bridge') {
         const spans = Math.max(3, Math.floor(pl.w / 92));
         const spanW = pl.w / spans;
         for (let i = 0; i < spans; i++) {
           const ax = -hw + i * spanW + spanW / 2;
-          ctx.fillStyle = 'rgba(255, 250, 245, 0.36)';
-          ctx.strokeStyle = 'rgba(36, 20, 48, 0.42)';
-          ctx.lineWidth = 2;
+          const ar = Math.min(28, spanW * 0.34);
+          ctx.fillStyle = 'rgba(255, 249, 238, 0.46)';
+          ctx.strokeStyle = this.terrainInk;
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.arc(ax, wallBotY + 2, Math.min(28, spanW * 0.34), Math.PI, 0);
-          ctx.lineTo(ax + Math.min(28, spanW * 0.34), wallBotY + 2);
+          ctx.arc(ax, wallBotY + 2, ar, Math.PI, 0);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
         }
-      } else {
-        const wallGrad = ctx.createLinearGradient(0, wallTopY, 0, wallBotY);
-        wallGrad.addColorStop(0, pl.sideColor);
-        wallGrad.addColorStop(1, 'rgba(48, 30, 58, 0.86)');
-        ctx.fillStyle = wallGrad;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        ctx.roundRect(-hw, wallTopY - 8, pl.w, wallH + 10, [0, 0, 14, 14]);
-        ctx.fill();
-        ctx.stroke();
-
-        // Unique wall architecture per style!
-        if (style === 'brick_veranda') {
-          // Staggered brickwork courses + arched colonial doorways!
-          ctx.strokeStyle = 'rgba(255, 244, 224, 0.24)';
+      } else if (style === 'bamboo_deck') {
+        ctx.strokeStyle = 'rgba(254, 240, 138, 0.46)';
+        ctx.lineWidth = 2.6;
+        for (let bx = -hw + 14; bx < hw - 10; bx += 14) {
+          ctx.beginPath(); ctx.moveTo(bx, wallTopY - hh * 0.2); ctx.lineTo(bx, wallBotY + 8); ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(77, 124, 15, 0.4)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-hw + 4, wallTopY + wallH * 0.48); ctx.lineTo(hw - 4, wallTopY + wallH * 0.48); ctx.stroke();
+      } else if (style === 'brick_veranda') {
+        const doorCount = Math.max(2, Math.floor(pl.w / 98));
+        for (let i = 0; i < doorCount; i++) {
+          const dx = -hw + ((i + 0.5) / doorCount) * pl.w;
+          ctx.fillStyle = 'rgba(62, 34, 24, 0.46)';
+          ctx.strokeStyle = 'rgba(255, 237, 213, 0.6)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.roundRect(dx - 13, wallBotY - 28, 26, 28, [13, 13, 0, 0]); ctx.fill(); ctx.stroke();
+        }
+      } else if (style === 'glass_atrium') {
+        const winCount = Math.max(2, Math.floor(pl.w / 72));
+        for (let i = 0; i < winCount; i++) {
+          const wx = -hw + ((i + 0.5) / winCount) * pl.w;
+          ctx.fillStyle = 'rgba(207, 250, 254, 0.52)';
+          ctx.strokeStyle = 'rgba(14, 116, 144, 0.45)';
           ctx.lineWidth = 1.6;
-          for (let ry = wallTopY + 12; ry < wallBotY - 6; ry += 14) {
-            ctx.beginPath();
-            ctx.moveTo(-hw + 8, ry);
-            ctx.lineTo(hw - 8, ry);
-            ctx.stroke();
-          }
-          const doorCount = Math.max(2, Math.floor(pl.w / 100));
-          for (let i = 0; i < doorCount; i++) {
-            const dx = -hw + ((i + 0.5) / doorCount) * pl.w;
-            ctx.fillStyle = 'rgba(64, 34, 24, 0.48)';
-            ctx.strokeStyle = 'rgba(255, 237, 213, 0.55)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.roundRect(dx - 14, wallBotY - 30, 28, 30, [14, 14, 0, 0]);
-            ctx.fill();
-            ctx.stroke();
-          }
-        } else if (style === 'glass_atrium') {
-          // Glowing mall storefront panes + vertical steel mullions
-          const winCount = Math.max(2, Math.floor(pl.w / 72));
-          for (let i = 0; i < winCount; i++) {
-            const wx = -hw + ((i + 0.5) / winCount) * pl.w;
-            ctx.fillStyle = 'rgba(207, 250, 254, 0.52)';
-            ctx.strokeStyle = 'rgba(14, 116, 144, 0.5)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.roundRect(wx - 18, wallTopY + 8, 36, Math.max(16, wallH - 18), 5);
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-            ctx.fillRect(wx - 13, wallTopY + 11, 7, Math.max(10, wallH - 24));
-          }
-        } else if (style === 'bamboo_deck') {
-          // Vertical golden bamboo slats along raised pavilion foundation!
-          ctx.strokeStyle = 'rgba(254, 240, 138, 0.42)';
-          ctx.lineWidth = 2.6;
-          for (let bx = -hw + 14; bx < hw - 10; bx += 16) {
-            ctx.beginPath();
-            ctx.moveTo(bx, wallTopY + 2);
-            ctx.lineTo(bx, wallBotY - 2);
-            ctx.stroke();
-          }
-          ctx.strokeStyle = 'rgba(77, 124, 15, 0.45)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(-hw + 6, wallTopY + wallH * 0.5);
-          ctx.lineTo(hw - 6, wallTopY + wallH * 0.5);
-          ctx.stroke();
-        } else {
-          // Cozy cafe / terrace glowing shopfront windows & masonry courses!
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.beginPath(); ctx.roundRect(wx - 17, wallTopY + 8, 34, Math.max(15, wallH - 18), 4); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+          ctx.fillRect(wx - 12, wallTopY + 11, 6, Math.max(9, wallH - 24));
+        }
+      } else if (shape !== 'organic_slab') {
+        const winCount = Math.max(2, Math.floor(pl.w / 82));
+        for (let i = 0; i < winCount; i++) {
+          const wx = -hw + ((i + 0.5) / winCount) * pl.w;
+          ctx.fillStyle = style === 'step_tower' ? 'rgba(253, 224, 71, 0.55)' : 'rgba(254, 243, 199, 0.52)';
+          ctx.strokeStyle = 'rgba(66, 42, 60, 0.36)';
           ctx.lineWidth = 1.6;
-          for (let ry = wallTopY + 15; ry < wallBotY - 6; ry += 18) {
-            ctx.beginPath();
-            ctx.moveTo(-hw + 8, ry);
-            ctx.lineTo(hw - 8, ry);
-            ctx.stroke();
-          }
-          const winCount = Math.max(2, Math.floor(pl.w / 82));
-          for (let i = 0; i < winCount; i++) {
-            const wx = -hw + ((i + 0.5) / winCount) * pl.w;
-            ctx.fillStyle = style === 'step_tower' ? 'rgba(253, 224, 71, 0.58)' : 'rgba(254, 243, 199, 0.55)';
-            ctx.strokeStyle = 'rgba(36, 20, 48, 0.42)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.roundRect(wx - 11, wallTopY + 10, 22, Math.max(16, Math.min(28, wallH - 20)), [11, 11, 3, 3]);
-            ctx.fill();
-            ctx.stroke();
-          }
+          ctx.beginPath(); ctx.roundRect(wx - 10, wallTopY + 10, 20, Math.max(14, Math.min(26, wallH - 18)), [10, 10, 3, 3]); ctx.fill(); ctx.stroke();
         }
       }
 
-      // ---- 2) CONNECTED STAIRCASE (connects -topZ cleanly down to -rampFromZ!) ----
-      const rampLen = 46;
+      // Soft ambient-occlusion shadow band directly beneath overhanging eaves!
+      ctx.fillStyle = 'rgba(42, 24, 38, 0.22)';
+      ctx.fillRect(-hw - 12, wallTopY - hh * 0.2, pl.w + 24, 10);
+
+      ctx.restore();
+      ctx.strokeStyle = this.terrainInk;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+
+      // Organic hanging moss tufts drooping over stone slab lips!
+      if (texKey === 'moss_stone') {
+        ctx.fillStyle = 'rgba(116, 158, 72, 0.72)';
+        for (let m = -hw * 0.65; m <= hw * 0.65; m += 38) {
+          ctx.beginPath();
+          ctx.ellipse(m + Math.sin(m) * 4, hh - topZ + 3, 11, 5, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Warm hanging glowing paper lanterns beneath pagoda eaves!
+      if (shape === 'pagoda_eaves') {
+        for (const lx of [-hw + 8, hw - 8]) {
+          const swing = Math.sin(t * 2.4 + lx) * 2.2;
+          ctx.strokeStyle = this.terrainInk;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.moveTo(lx, hh - topZ + 2); ctx.lineTo(lx + swing, hh - topZ + 14); ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath(); ctx.arc(lx + swing, hh - topZ + 17, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#d97706'; ctx.lineWidth = 1.2; ctx.stroke();
+        }
+      }
+
+      // 3) MATERIAL-MATCHED CONNECTED STAIRCASE (-topZ cleanly down to -rampFromZ!)
+      const rampLen = pl.rampLen ?? 46;
       const rampBaseZ = pl.rampFromZ ?? baseZ;
       if (pl.rampSide === 'south') {
         const cx = pl.rampOffsetX ?? 0;
         const rw = pl.rampWidth ?? pl.w * 0.52;
         const sTopY = hh - topZ;
         const sBotY = hh + rampLen - rampBaseZ;
-        const rg = ctx.createLinearGradient(0, sTopY, 0, sBotY);
-        rg.addColorStop(0, pl.topColor);
-        rg.addColorStop(1, pl.sideColor);
-        ctx.fillStyle = rg;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.roundRect(cx - rw / 2, sTopY, rw, Math.max(24, sBotY - sTopY), [4, 4, 9, 9]);
-        ctx.fill();
-        ctx.stroke();
-        // Stair handrails + crisp treads
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-        ctx.lineWidth = 2;
-        for (let sy = sTopY + 11; sy < sBotY - 7; sy += 11) {
-          ctx.beginPath();
-          ctx.moveTo(cx - rw / 2 + 7, sy);
-          ctx.lineTo(cx + rw / 2 - 7, sy);
-          ctx.stroke();
-        }
-      }
+        const sh = Math.max(24, sBotY - sTopY);
 
-      // ---- 3) UNIQUE TOP WALKABLE ROOF / DECK shifted UP by -topZ! ----
-      ctx.save();
-      ctx.translate(0, -topZ);
-      const cornerR = style === 'step_tower' ? 24 : style === 'bridge' ? 10 : 15;
-      ctx.fillStyle = pl.topColor;
-      ctx.strokeStyle = playerOnThis || isTier3 ? '#f59e0b' : this.ink;
-      ctx.lineWidth = playerOnThis ? 4.4 : isTier3 ? 3.8 : 3.2;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, pl.w, pl.h, cornerR);
-      ctx.fill();
-      ctx.stroke();
-
-      // Inner sunlit trim bevel
-      ctx.strokeStyle = playerOnThis ? `rgba(251, 191, 36, ${0.65 + Math.sin(t * 7) * 0.22})` : pl.trimColor;
-      ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      ctx.roundRect(-hw + 6, -hh + 6, pl.w - 12, pl.h - 12, Math.max(6, cornerR - 5));
-      ctx.stroke();
-
-      // Distinct surface textures & cute miniature rooftop details!
-      if (style === 'cafe_awning') {
-        // Striped scalloped pastel awning along north edge + 2 tiny parasol tables!
-        const stripes = Math.max(6, Math.floor(pl.w / 24));
-        const sw = (pl.w - 16) / stripes;
-        for (let i = 0; i < stripes; i++) {
-          ctx.fillStyle = i % 2 === 0 ? awning : '#ffffff';
-          ctx.beginPath();
-          ctx.roundRect(-hw + 8 + i * sw, -hh + 2, sw + 0.5, 22, [0, 0, 9, 9]);
-          ctx.fill();
-        }
-        ctx.strokeStyle = 'rgba(36, 20, 48, 0.35)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(-hw + 8, -hh + 22);
-        ctx.lineTo(hw - 8, -hh + 22);
-        ctx.stroke();
-        // Tiny umbrella tables nestled in north corners
-        for (const ux of [-hw + 32, hw - 32]) {
-          ctx.fillStyle = awning;
-          ctx.globalAlpha = 0.72;
-          ctx.beginPath();
-          ctx.arc(ux, -hh + 44, 13, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = '#fff';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-        }
-      } else if (style === 'glass_atrium') {
-        // Glossy diagonal skylight glass reflections + brass balustrade!
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(-hw + 8, -hh + 8, pl.w - 16, pl.h - 16, 8);
+        ctx.roundRect(cx - rw / 2, sTopY, rw, sh, [3, 3, 7, 7]);
+        ctx.fillStyle = pl.topColor;
+        ctx.fill();
+        ctx.save();
         ctx.clip();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-        for (let sx = -hw - 60; sx < hw + 80; sx += 56) {
+        if (texPat) {
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = texPat;
+          ctx.fillRect(cx - rw / 2, sTopY, rw, sh);
+          ctx.globalAlpha = 1;
+        }
+        // Subtle gradient shading from lit top step to grounded bottom step
+        const rg = ctx.createLinearGradient(0, sTopY, 0, sBotY);
+        rg.addColorStop(0, 'rgba(255,255,255,0.22)');
+        rg.addColorStop(1, 'rgba(42,24,48,0.24)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(cx - rw / 2, sTopY, rw, sh);
+
+        // Distinct stair treads matching material!
+        const treadGap = texKey === 'moss_stone' ? 14 : 10;
+        for (let sy = sTopY + treadGap; sy < sBotY - 5; sy += treadGap) {
+          ctx.strokeStyle = texKey === 'wood_planks' ? 'rgba(92, 54, 28, 0.5)' : 'rgba(66, 42, 60, 0.36)';
+          ctx.lineWidth = texKey === 'moss_stone' ? 2.2 : 1.6;
           ctx.beginPath();
-          ctx.moveTo(sx, -hh);
-          ctx.lineTo(sx + 22, -hh);
-          ctx.lineTo(sx - 28, hh);
-          ctx.lineTo(sx - 50, hh);
-          ctx.closePath();
-          ctx.fill();
+          ctx.moveTo(cx - rw / 2 + 5, sy);
+          ctx.lineTo(cx + rw / 2 - 5, sy);
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx - rw / 2 + 6, sy + 1.8);
+          ctx.lineTo(cx + rw / 2 - 6, sy + 1.8);
+          ctx.stroke();
         }
         ctx.restore();
-        ctx.strokeStyle = 'rgba(14, 116, 144, 0.24)';
-        ctx.lineWidth = 1.5;
-        for (let gx = -hw + 40; gx < hw; gx += 40) {
-          ctx.beginPath();
-          ctx.moveTo(gx, -hh + 8);
-          ctx.lineTo(gx, hh - 8);
-          ctx.stroke();
-        }
-      } else if (style === 'bamboo_deck') {
-        // Warm horizontal wooden floorboards + corner lantern dots!
-        ctx.strokeStyle = 'rgba(120, 90, 48, 0.2)';
+        ctx.strokeStyle = this.terrainInk;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // Side stair stringer handrails!
+        const railCol = texKey === 'veined_marble' || texKey === 'glass_grid' ? '#eab308' : texKey === 'wood_planks' ? '#8c5a33' : pl.sideColor;
+        ctx.fillStyle = railCol;
+        ctx.fillRect(cx - rw / 2 - 3, sTopY, 6, sh + 2);
+        ctx.fillRect(cx + rw / 2 - 3, sTopY, 6, sh + 2);
+        ctx.strokeStyle = this.terrainInk;
         ctx.lineWidth = 1.6;
-        for (let py = -hh + 18; py < hh - 8; py += 16) {
+        ctx.strokeRect(cx - rw / 2 - 3, sTopY, 6, sh + 2);
+        ctx.strokeRect(cx + rw / 2 - 3, sTopY, 6, sh + 2);
+        ctx.restore();
+      }
+
+      // 4) TEXTURED TOP WALKABLE DECK shifted UP by -topZ!
+      ctx.save();
+      ctx.translate(0, -topZ);
+      this.tracePlatformShape(ctx, shape, hw, hh);
+      ctx.fillStyle = pl.topColor;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      // Paint the rich cached watercolor material texture across the deck!
+      if (texPat) {
+        ctx.globalAlpha = texKey === 'glass_grid' ? 0.85 : 0.72;
+        ctx.fillStyle = texPat;
+        ctx.fillRect(-hw - 16, -hh - 16, pl.w + 32, pl.h + 32);
+        ctx.globalAlpha = 1;
+      }
+
+      // Soft warm sunlit wash from top-left for cohesive Ghibli lighting!
+      const topLight = ctx.createLinearGradient(-hw, -hh, hw, hh);
+      topLight.addColorStop(0, 'rgba(255, 252, 240, 0.28)');
+      topLight.addColorStop(0.55, 'rgba(255, 255, 255, 0)');
+      topLight.addColorStop(1, 'rgba(62, 42, 60, 0.12)');
+      ctx.fillStyle = topLight;
+      ctx.fillRect(-hw - 16, -hh - 16, pl.w + 32, pl.h + 32);
+
+      // Unique miniature rooftop architectural storytelling details!
+      if (style === 'cafe_awning' && shape !== 'pagoda_eaves') {
+        const stripes = Math.max(6, Math.floor(pl.w / 24));
+        const sw = (pl.w - 14) / stripes;
+        for (let i = 0; i < stripes; i++) {
+          ctx.fillStyle = i % 2 === 0 ? awning : '#fff9f2';
           ctx.beginPath();
-          ctx.moveTo(-hw + 8, py);
-          ctx.lineTo(hw - 8, py);
-          ctx.stroke();
+          ctx.roundRect(-hw + 7 + i * sw, -hh, sw + 0.6, 20, [0, 0, 9, 9]);
+          ctx.fill();
         }
-        for (const lx of [-hw + 16, hw - 16]) {
-          for (const ly of [-hh + 16, hh - 16]) {
-            ctx.fillStyle = 'rgba(251, 191, 36, 0.65)';
-            ctx.beginPath();
-            ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
-            ctx.fill();
+        for (const ux of [-hw + 32, hw - 32]) {
+          if (pl.w < 160 && ux > 0) continue;
+          ctx.fillStyle = 'rgba(42,24,38,0.16)';
+          ctx.beginPath(); ctx.arc(ux + 2, -hh + 44, 13, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = awning;
+          ctx.beginPath(); ctx.arc(ux, -hh + 42, 13, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+          ctx.lineWidth = 1.6;
+          for (let sp = 0; sp < 6; sp++) {
+            const a = (sp / 6) * Math.PI * 2;
+            ctx.beginPath(); ctx.moveTo(ux, -hh + 42); ctx.lineTo(ux + Math.cos(a) * 12, -hh + 42 + Math.sin(a) * 12); ctx.stroke();
           }
         }
-      } else if (style === 'brick_veranda') {
-        // Terracotta diamond inset + lush potted corner ferns
-        ctx.strokeStyle = 'rgba(180, 100, 62, 0.22)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(-hw + 20, -hh + 18, pl.w - 40, pl.h - 36);
-        for (const fx of [-hw + 20, hw - 20]) {
-          ctx.fillStyle = 'rgba(101, 163, 13, 0.62)';
-          ctx.beginPath();
-          ctx.arc(fx, -hh + 20, 10, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (style === 'bridge') {
-        // Sleek plank crosswalk + twin railings & tiny string-light posts!
-        ctx.strokeStyle = 'rgba(54, 34, 62, 0.14)';
-        ctx.lineWidth = 1.8;
-        for (let bx = -hw + 24; bx < hw - 10; bx += 24) {
-          ctx.beginPath();
-          ctx.moveTo(bx, -hh + 8);
-          ctx.lineTo(bx, hh - 8);
-          ctx.stroke();
-        }
-        // Dashed center runner stripe
-        ctx.strokeStyle = awning;
-        ctx.globalAlpha = 0.35;
+      } else if (shape === 'pagoda_eaves') {
+        // Curved rooftop ridge spine + warm finial!
+        ctx.strokeStyle = 'rgba(255, 244, 214, 0.72)';
         ctx.lineWidth = 3;
-        ctx.setLineDash([12, 10]);
         ctx.beginPath();
-        ctx.moveTo(-hw + 16, 0);
-        ctx.lineTo(hw - 16, 0);
+        ctx.moveTo(-hw + 12, -hh + 12); ctx.lineTo(0, -hh * 0.25); ctx.lineTo(hw - 12, -hh + 12);
         ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
-        // Glowing fairy-light posts along the north edge
-        for (let px = -hw + 32; px <= hw - 32; px += 72) {
-          ctx.fillStyle = '#fde047';
-          ctx.beginPath();
-          ctx.arc(px, -hh + 6, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
       } else if (style === 'step_tower') {
-        // Grand penthouse compass star mosaic + crown glow!
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+        // Ornate brass compass-star mosaic centerpiece!
+        const mr = Math.min(hw, hh) * 0.62;
+        ctx.strokeStyle = 'rgba(217, 119, 6, 0.5)';
         ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(0, -4, Math.min(hw, hh) * 0.56, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
+        ctx.beginPath(); ctx.arc(0, -2, mr, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
         for (let i = 0; i < 8; i++) {
           ctx.save();
-          ctx.translate(0, -4);
+          ctx.translate(0, -2);
           ctx.rotate((i / 8) * Math.PI * 2);
-          ctx.beginPath();
-          ctx.moveTo(0, -4);
-          ctx.lineTo(6, -16);
-          ctx.lineTo(0, -28);
-          ctx.lineTo(-6, -16);
-          ctx.closePath();
+          ctx.beginPath(); ctx.moveTo(0, -3); ctx.lineTo(5, -mr * 0.5); ctx.lineTo(0, -mr * 0.92); ctx.lineTo(-5, -mr * 0.5); ctx.closePath();
           ctx.fill();
           ctx.restore();
         }
-      } else if (style === 'stone_plaza') {
-        // Wide inlaid diamond tile floor for grand building bases
-        ctx.strokeStyle = 'rgba(36, 20, 48, 0.09)';
-        ctx.lineWidth = 1.6;
-        for (let gx = -hw + 46; gx < hw; gx += 46) {
-          ctx.beginPath();
-          ctx.moveTo(gx, -hh + 8);
-          ctx.lineTo(gx, hh - 8);
-          ctx.stroke();
+      } else if (shape === 'arch_bridge') {
+        // Dashed runner + glowing fairy-light railing posts!
+        ctx.strokeStyle = awning;
+        ctx.globalAlpha = 0.4;
+        ctx.lineWidth = 2.8;
+        ctx.setLineDash([12, 9]);
+        ctx.beginPath(); ctx.moveTo(-hw + 18, 0); ctx.lineTo(hw - 18, 0); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        for (let px = -hw + 28; px <= hw - 28; px += 66) {
+          ctx.fillStyle = 'rgba(253, 224, 71, 0.9)';
+          ctx.strokeStyle = this.terrainInk; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.arc(px, -hh + 6, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
-        ctx.beginPath();
-        ctx.moveTo(-hw + 12, 0);
-        ctx.lineTo(hw - 12, 0);
-        ctx.stroke();
-      } else if (style === 'sky_terrace') {
-        // Rooftop pergola slats + glowing perimeter fairy lights!
-        ctx.fillStyle = 'rgba(180, 120, 90, 0.16)';
-        for (let px = -hw + 18; px < hw - 16; px += 22) {
-          ctx.fillRect(px, -hh + 10, 8, 22);
+      } else if (style === 'bamboo_deck') {
+        // Glowing corner lanterns on warm timber
+        for (const lx of [-hw + 16, hw - 16]) {
+          for (const ly of [-hh + 16, hh - 16]) {
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.72)';
+            ctx.strokeStyle = 'rgba(120, 70, 28, 0.6)'; ctx.lineWidth = 1.2;
+            ctx.beginPath(); ctx.arc(lx, ly, 5.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
         }
-        for (let i = 0; i < 6; i++) {
-          const lx = -hw + 18 + (i / 5) * (pl.w - 36);
-          const glow = 0.45 + Math.sin(t * 3 + i) * 0.25;
-          ctx.fillStyle = `rgba(251, 191, 36, ${glow})`;
+      } else if (style === 'brick_veranda') {
+        // Potted fern clusters tucked in upper corners!
+        for (const fx of [-hw + 18, hw - 18]) {
+          ctx.fillStyle = 'rgba(154, 82, 54, 0.85)';
+          ctx.beginPath(); ctx.arc(fx, -hh + 18, 10, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = 'rgba(101, 163, 13, 0.82)';
           ctx.beginPath();
-          ctx.arc(lx, -hh + 8, 4.5, 0, Math.PI * 2);
+          ctx.arc(fx - 3, -hh + 16, 6, 0, Math.PI * 2);
+          ctx.arc(fx + 4, -hh + 19, 5.5, 0, Math.PI * 2);
           ctx.fill();
         }
+      } else if (style === 'sky_terrace') {
+        // Wooden pergola beams + warm string lights!
+        ctx.fillStyle = 'rgba(138, 92, 62, 0.24)';
+        for (let px = -hw + 18; px < hw - 16; px += 22) ctx.fillRect(px, -hh + 9, 7, 22);
+        for (let i = 0; i < 6; i++) {
+          const lx = -hw + 18 + (i / 5) * (pl.w - 36);
+          ctx.fillStyle = `rgba(251, 191, 36, ${0.55 + Math.sin(t * 3 + i) * 0.25})`;
+          ctx.beginPath(); ctx.arc(lx, -hh + 8, 4.5, 0, Math.PI * 2); ctx.fill();
+        }
       }
+      ctx.restore();
 
-      // Tiny crisp high-ground badge sized cleanly to deck width!
+      // Deck border stroke (soft warm watercolor ink; glowing gold when holding High Ground!)
+      this.tracePlatformShape(ctx, shape, hw, hh);
+      ctx.strokeStyle = playerOnThis || isTier3 ? '#f59e0b' : this.terrainInk;
+      ctx.lineWidth = playerOnThis ? 4 : isTier3 ? 3.2 : 2.3;
+      ctx.stroke();
+
+      // Crisp inner highlight cornice lip
+      ctx.save();
+      ctx.scale((pl.w - 10) / pl.w, (pl.h - 10) / pl.h);
+      this.tracePlatformShape(ctx, shape, hw, hh);
+      ctx.strokeStyle = playerOnThis ? `rgba(251, 191, 36, ${0.62 + Math.sin(t * 7) * 0.2})` : 'rgba(255, 255, 255, 0.56)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Subtle corner plaque badge so labels stay crisp, unclipped, and tactile!
       const compact = pl.w < 170;
       const bonusTxt = isTier3 ? (compact ? '+55% ★' : '+55% DMG ★') : compact ? '+35% ▲' : '+35% DMG';
       const badge = playerOnThis ? `${compact ? 'HIGH' : 'HIGH GROUND'} ${bonusTxt}` : pl.label ?? 'HIGH ▲';
-      const badgeY = isTier3 ? -hh + 16 : hh - 15;
-      const badgeX = pl.rampSide === 'south' && pl.rampOffsetX !== undefined && !isTier3 ? -pl.rampOffsetX * 0.45 : 0;
-      ctx.font = '800 10px "Fredoka", sans-serif';
+      const badgeY = isTier3 ? -hh + 15 : shape === 'circle' || shape === 'octagon' ? -hh + 18 : hh - 15;
+      const badgeX = pl.rampSide === 'south' && pl.rampOffsetX !== undefined && !isTier3 && shape === 'rect' ? -pl.rampOffsetX * 0.48 : 0;
+      ctx.font = '800 9.5px "Fredoka", sans-serif';
+      const bw = ctx.measureText(badge).width + 12;
+      ctx.fillStyle = playerOnThis || isTier3 ? 'rgba(254, 243, 199, 0.92)' : 'rgba(255, 252, 246, 0.78)';
+      ctx.strokeStyle = playerOnThis || isTier3 ? 'rgba(217, 119, 6, 0.75)' : 'rgba(66, 42, 60, 0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(badgeX - bw / 2, badgeY - 7.5, bw, 15, 7);
+      ctx.fill();
+      ctx.stroke();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = playerOnThis || isTier3 ? '#b45309' : 'rgba(54, 34, 62, 0.56)';
-      ctx.fillText(badge, badgeX, badgeY);
+      ctx.fillStyle = playerOnThis || isTier3 ? '#b45309' : 'rgba(66, 42, 60, 0.78)';
+      ctx.fillText(badge, badgeX, badgeY + 0.5);
 
       ctx.restore();
       ctx.restore();
@@ -1275,7 +1649,7 @@ export class GameRenderer {
       ctx.setLineDash([8, 6]);
       ctx.lineDashOffset = -t * 36;
       ctx.beginPath();
-      ctx.roundRect(0, -44, pil.fallLength, 88, 12);
+      ctx.roundRect(0, -48, pil.fallLength, 96, 12);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -1314,13 +1688,12 @@ export class GameRenderer {
     if (pil.state === 'falling') {
       const pFall = 1 - Math.max(0, pil.fallTimer / pil.fallDuration);
       ctx.rotate(pil.fallAngle);
-      ctx.translate(pFall * pil.fallLength * 0.5, 0);
-      ctx.scale(0.6 + pFall * 0.65, 1);
+      const drawLen = pil.fallLength * (0.45 + pFall * 0.5);
       ctx.fillStyle = pil.color;
       ctx.strokeStyle = this.ink;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.roundRect(-pil.height * 0.45, -pil.radius * 0.85, pil.height * 0.9, pil.radius * 1.7, 9);
+      ctx.roundRect(0, -pil.radius * 1.15, drawLen, pil.radius * 2.3, 10);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -1328,33 +1701,52 @@ export class GameRenderer {
     }
 
     ctx.translate(wobX, 0);
-    const colW = pil.radius * 1.85;
+    const colW = pil.radius * 1.9;
     const colH = pil.height;
-    // Tall 3D column shaft
-    ctx.fillStyle = pil.flash > 0 ? '#ffffff' : pil.color;
-    ctx.strokeStyle = hpPct < 0.35 ? '#e11d48' : this.ink;
-    ctx.lineWidth = hpPct < 0.35 ? 3.5 : 3;
+    // Sculpted wider pedestal base!
+    ctx.fillStyle = pil.accentColor;
+    ctx.strokeStyle = this.terrainInk;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.roundRect(-colW / 2, -colH + 10, colW, colH, 10);
+    ctx.roundRect(-colW * 0.62, -6, colW * 1.24, 16, 6);
     ctx.fill();
     ctx.stroke();
 
-    // Accent mid band
+    // Tall fluted 3D column shaft with left-lit / right-shaded gradient!
+    const shGrad = ctx.createLinearGradient(-colW / 2, 0, colW / 2, 0);
+    shGrad.addColorStop(0, pil.flash > 0 ? '#ffffff' : pil.capColor);
+    shGrad.addColorStop(0.55, pil.flash > 0 ? '#ffffff' : pil.color);
+    shGrad.addColorStop(1, pil.flash > 0 ? '#ffffff' : pil.accentColor);
+    ctx.fillStyle = shGrad;
+    ctx.strokeStyle = hpPct < 0.35 ? '#e11d48' : this.terrainInk;
+    ctx.lineWidth = hpPct < 0.35 ? 3 : 2.3;
+    ctx.beginPath();
+    ctx.roundRect(-colW / 2, -colH + 10, colW, colH - 12, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Vertical architectural fluting ridges + carved collar bands!
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.lineWidth = 1.6;
+    for (const fx of [-colW * 0.25, 0, colW * 0.25]) {
+      ctx.beginPath(); ctx.moveTo(fx, -colH + 18); ctx.lineTo(fx, -12); ctx.stroke();
+    }
     ctx.fillStyle = pil.accentColor;
-    ctx.globalAlpha = 0.35;
-    ctx.fillRect(-colW / 2 + 2, -colH * 0.55, colW - 4, 12);
+    ctx.globalAlpha = 0.45;
+    ctx.fillRect(-colW / 2 + 1, -colH * 0.56, colW - 2, 7);
+    ctx.fillRect(-colW / 2 + 1, -colH * 0.32, colW - 2, 5);
     ctx.globalAlpha = 1;
 
-    // Gloss edge highlight
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-    ctx.fillRect(-colW / 2 + 5, -colH + 16, 7, colH - 18);
-
-    // Column top cap oval
+    // Ornate flared overhanging capital crown!
     ctx.fillStyle = pil.flash > 0 ? '#fff' : pil.capColor;
-    ctx.strokeStyle = this.ink;
-    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = this.terrainInk;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.ellipse(0, -colH + 10, colW / 2, pil.radius * 0.48, 0, 0, Math.PI * 2);
+    ctx.roundRect(-colW * 0.62, -colH + 2, colW * 1.24, 12, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, -colH + 3, colW * 0.56, pil.radius * 0.42, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -1468,6 +1860,8 @@ export class GameRenderer {
       curse: '🔔',
       anvil: '🔨',
       hot_choc: '🍫',
+      tiffin_pod: '🍱',
+      boss_portal: '🌀',
     };
     for (const s of engine.shrines) {
       if (s.used) continue;
@@ -1748,7 +2142,18 @@ export class GameRenderer {
     if (poloImg) {
       ctx.drawImage(poloImg, -21, -20, 42, 35);
     } else {
-      ctx.fillStyle = p.flashTimer > 0 ? '#fff' : '#8fd3a8';
+      ctx.fillStyle =
+        p.flashTimer > 0
+          ? '#fff'
+          : engine.save.selectedHero === 'yellow_dress'
+          ? '#fde047'
+          : engine.save.selectedHero === 'rocket_hero'
+          ? '#f87171'
+          : engine.save.selectedHero === 'mikasa_sprinter'
+          ? '#fecdd3'
+          : engine.save.selectedHero === 'scooter_queen'
+          ? '#5eead4'
+          : '#8fd3a8';
       ctx.strokeStyle = this.ink;
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -1821,6 +2226,28 @@ export class GameRenderer {
     ctx.arc(-6.4, -22.2, 0.8, 0, Math.PI * 2);
     ctx.arc(4.6, -22.2, 0.8, 0, Math.PI * 2);
     ctx.fill();
+
+    // Commemorative Dec 31 Midnight Crown halo!
+    if (p.midnightCrown || engine.save.finaleSeen) {
+      const crownBob = Math.sin(t * 4) * 2;
+      ctx.save();
+      ctx.translate(0, -45 + crownBob);
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-9, 3);
+      ctx.lineTo(-10, -5);
+      ctx.lineTo(-4, -1);
+      ctx.lineTo(0, -7);
+      ctx.lineTo(4, -1);
+      ctx.lineTo(10, -5);
+      ctx.lineTo(9, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.fillStyle = 'rgba(255, 111, 156, 0.55)';
     ctx.beginPath();
@@ -2639,10 +3066,14 @@ export class GameRenderer {
       const bob = Math.sin(t * 3.8) * 6;
       const baseTop = b.id === 'dev' ? -b.radius - 108 : b.id === 'viral' || b.id === 'lantern_baron' ? -b.radius - 94 : -b.radius - 86;
       ctx.save();
-      ctx.translate(b.x, b.y - b.z + bob);
       ctx.font = '800 11.5px "Nunito", sans-serif';
       const label = b.speechText.slice(0, 34);
       const tw = Math.min(220, ctx.measureText(label).width + 22);
+      const clampedX = Math.max(
+        engine.camX - engine.viewW / 2 + tw / 2 + 12,
+        Math.min(engine.camX + engine.viewW / 2 - tw / 2 - 12, b.x)
+      );
+      ctx.translate(clampedX, b.y - b.z + bob);
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = this.ink;
       ctx.lineWidth = 2.8;
@@ -2650,11 +3081,12 @@ export class GameRenderer {
       ctx.roundRect(-tw / 2, baseTop, tw, 27, 13);
       ctx.fill();
       ctx.stroke();
+      const tailX = Math.max(-tw / 2 + 14, Math.min(tw / 2 - 14, b.x - clampedX));
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.moveTo(-6, baseTop + 26);
-      ctx.lineTo(0, baseTop + 33);
-      ctx.lineTo(6, baseTop + 26);
+      ctx.moveTo(tailX - 6, baseTop + 26);
+      ctx.lineTo(tailX, baseTop + 33);
+      ctx.lineTo(tailX + 6, baseTop + 26);
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = this.ink;
@@ -2917,10 +3349,11 @@ export class GameRenderer {
       ctx.lineWidth = arc.width + 1.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      const az = arc.z ?? 12;
       ctx.beginPath();
       arc.points.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y - 12);
-        else ctx.lineTo(pt.x, pt.y - 12);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y - az);
+        else ctx.lineTo(pt.x, pt.y - az);
       });
       ctx.stroke();
       ctx.strokeStyle = '#ffffff';
@@ -3006,7 +3439,7 @@ export class GameRenderer {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
 
-    const count = engine.mapId === 'phoenix_mall' ? 18 : 12;
+    const count = engine.save.liteFx ? 4 : engine.mapId === 'phoenix_mall' ? 18 : 12;
     for (let i = 0; i < count; i++) {
       const px = ((i * 193 + t * (12 + (i % 4) * 5)) % (w + 40)) - 20;
       const py = ((i * 127 + t * (18 + (i % 3) * 8)) % (h + 40)) - 20;
@@ -3046,7 +3479,22 @@ export class GameRenderer {
         x: s.x,
         y: s.y,
         color: s.color,
-        icon: s.isBossAltar ? this.getAltarIcon(s.label) : s.kind === 'charge' ? '✨' : s.kind === 'hot_choc' ? '🍫' : s.kind === 'greed' ? '💎' : s.kind === 'anvil' ? '🔨' : '🔔',
+        icon:
+          s.isBossAltar
+            ? this.getAltarIcon(s.label)
+            : s.kind === 'charge'
+            ? '✨'
+            : s.kind === 'hot_choc'
+            ? '🍫'
+            : s.kind === 'greed'
+            ? '💎'
+            : s.kind === 'anvil'
+            ? '🔨'
+            : s.kind === 'tiffin_pod'
+            ? '🍱'
+            : s.kind === 'boss_portal'
+            ? '🌀'
+            : '🔔',
         dist: Math.hypot(s.x - engine.player.x, s.y - engine.player.y),
         rank: s.isBossAltar ? 1 : 2,
       });
@@ -3096,5 +3544,99 @@ export class GameRenderer {
       ctx.fillText(tg.icon, 0, 1);
       ctx.restore();
     }
+  }
+
+  private drawMiniMap(ctx: CanvasRenderingContext2D, engine: GameEngine, w: number, h: number, t: number): void {
+    const r = h < 500 ? 32 : w < 520 ? 34 : 42;
+    const mx = 14 + r;
+    const feverPad = engine.combo >= 5 ? 24 : 0;
+    const my = (h < 500 ? 118 : 132) + feverPad + r;
+    const scale = r / 1150;
+    const map = MAPS[engine.mapId];
+
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.fillStyle = 'rgba(255, 250, 255, 0.78)';
+    ctx.strokeStyle = this.ink;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Soft crosshairs
+    ctx.strokeStyle = 'rgba(139, 92, 168, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-r, 0); ctx.lineTo(r, 0);
+    ctx.moveTo(0, -r); ctx.lineTo(0, r);
+    ctx.stroke();
+
+    // Platforms
+    for (const pl of engine.platforms) {
+      const px = (pl.x - engine.player.x) * scale;
+      const py = (pl.y - engine.player.y) * scale;
+      ctx.fillStyle = (pl.tier ?? 1) >= 2 ? 'rgba(245, 158, 11, 0.42)' : 'rgba(139, 92, 168, 0.28)';
+      ctx.fillRect(px - (pl.w * scale) / 2, py - (pl.h * scale) / 2, Math.max(2, pl.w * scale), Math.max(2, pl.h * scale));
+    }
+
+    // Active Shrines & Boss Altars
+    for (const s of engine.shrines) {
+      if (s.used) continue;
+      const sx = (s.x - engine.player.x) * scale;
+      const sy = (s.y - engine.player.y) * scale;
+      ctx.fillStyle = s.isBossAltar ? '#ff4d8d' : s.color;
+      ctx.beginPath();
+      ctx.arc(sx, sy, s.isBossAltar ? 3.5 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Ground Chests (sparkling gold dots!)
+    for (const pk of engine.pickups) {
+      if (pk.kind !== 'chest') continue;
+      const cx = (pk.x - engine.player.x) * scale;
+      const cy = (pk.y - engine.player.y) * scale;
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 1;
+      ctx.fillRect(cx - 2.5, cy - 2.5, 5, 5);
+      ctx.strokeRect(cx - 2.5, cy - 2.5, 5, 5);
+    }
+
+    // Bosses (pulsing crown dot!)
+    const pulse = 3.8 + Math.sin(t * 7) * 1.1;
+    for (const b of engine.bosses) {
+      const bx = Math.max(-r + 5, Math.min(r - 5, (b.x - engine.player.x) * scale));
+      const by = Math.max(-r + 5, Math.min(r - 5, (b.y - engine.player.y) * scale));
+      ctx.fillStyle = BOSSES[b.id].color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Player center dot
+    ctx.fillStyle = map.accent;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    // Crisp border ring drawn on top
+    ctx.strokeStyle = this.ink;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 }

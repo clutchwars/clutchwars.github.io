@@ -167,7 +167,7 @@ export const VAULT_LETTERS: VaultLetterDef[] = [
   {
     id: 'osho_happy',
     title: 'Note #04 · Still Smiling in Nali Ki Baas',
-    conditionLabel: 'Finish 1 run (unlocks Osho Garden)',
+    conditionLabel: 'Finish 1 run (or reach Lv 6)',
     icon: '🌿',
     polaroid: './assets/cutouts/osho-garden.jpg',
     body: `Somehow you turned a bamboo trail smelling mildly of Koregaon Park nali into one of the happiest walks ever.\n\nThat's honestly my favorite superpower of yours — you make literally every random detour feel like a core memory.`,
@@ -229,4 +229,22 @@ export const VAULT_LETTERS: VaultLetterDef[] = [
     body: `You officially out-ran a guy whose entire budget goes into bike servicing, gym memberships, and ₹2000 protein tubs.\n\nStill waiting for someone to fulfill his only request: "ek ladki milva do achhi."`,
     check: (s: SaveData) => s.bossesDefeated.includes('viral'),
   },
+];
+
+export interface SecretCodeDef {
+  code: string;
+  label: string;
+  coins: number;
+  unlockWeapon?: 'laadla_stick';
+  unlockRelic?: 'teal_polo' | 'maskawala_hc';
+  note: string;
+}
+
+export const SECRET_CODES: SecretCodeDef[] = [
+  { code: 'MOD365', label: 'Happy Mod-365!', coins: 100, note: 'Dec 31 loops straight back to Jan 1!' },
+  { code: 'MEOWGHOP', label: 'Maka Laadle Meow!', coins: 50, unlockWeapon: 'laadla_stick', note: 'Quarry lake stick unlocked in Codex!' },
+  { code: 'NOMILK', label: 'Zero Plain Milk Policy', coins: 50, unlockRelic: 'maskawala_hc', note: 'Maskawala Hot Chocolate unlocked!' },
+  { code: 'TEALPOLO', label: 'Phoenix Mall Static!', coins: 50, unlockRelic: 'teal_polo', note: 'Teal Knit Polo logged in Codex!' },
+  { code: 'MASKAWALA', label: 'Extra Marshmallows!', coins: 60, note: 'Thick hot chocolate bonus coins!' },
+  { code: 'YOUTTSU', label: 'Builder Secret!', coins: 75, note: 'Made with zero sleep & lots of love!' },
 ];

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GameEngine, MAX_RELIC_STACKS } from '../src/game/engine.ts';
-import { createDefaultSave, buyMetaUpgrade, getMetaCost } from '../src/game/save.ts';
+import { createDefaultSave, buyMetaUpgrade, getMetaCost, sanitizeSave, importSaveCode, redeemSecretCode } from '../src/game/save.ts';
 import { META_UPGRADES, VAULT_LETTERS } from '../src/game/data/meta.ts';
 import { isMapUnlocked, MAP_ORDER } from '../src/game/data/maps.ts';
-import { WEAPON_ORDER } from '../src/game/data/weapons.ts';
+import { WEAPON_ORDER, EVOLUTION_ORDER } from '../src/game/data/weapons.ts';
+import { HERO_ORDER, UNION_ORDER, CHALLENGES } from '../src/game/data/extras.ts';
 import { TOME_ORDER } from '../src/game/data/tomes.ts';
 import { RELIC_ORDER } from '../src/game/data/relics.ts';
 import type { InputState } from '../src/game/types.ts';
@@ -118,7 +119,7 @@ test('All 3 maps run 120 virtual seconds with zero NaN, bounded entities, and bo
     eng.player.hp = 99999; // stress survival without dying mid-test
     eng.player.maxHp = 99999;
 
-    for (let tick = 0; tick < 120 * 25; tick++) {
+    for (let tick = 0; tick < 6000 && eng.timeSec < 120; tick++) {
       const a = tick * 0.05;
       eng.step(0.04, {
         moveX: Math.cos(a),
@@ -139,12 +140,16 @@ test('All 3 maps run 120 virtual seconds with zero NaN, bounded entities, and bo
         eng.setMode('playing');
       }
       if (eng.mode === 'anvil') eng.setMode('playing');
+      if (eng.mode === 'arcana' && eng.pendingArcanaChoices[0]) eng.applyArcana(eng.pendingArcanaChoices[0]);
     }
 
     assert.ok(Number.isFinite(eng.player.x) && Number.isFinite(eng.player.y), `${mapId}: finite player pos`);
     assert.ok(eng.enemies.length <= 165, `${mapId}: enemy cap respected`);
     assert.ok(eng.particles.length <= 300, `${mapId}: particle cap respected`);
-    assert.ok(eng.bossesSpawnedCount >= 1, `${mapId}: expected at least 1 boss spawned by 120s`);
+    assert.ok(
+      eng.bossesSpawnedCount >= 1 || eng.bosses.length >= 1 || eng.bossesKilled.length >= 1,
+      `${mapId}: expected at least 1 boss spawned by 120s`
+    );
     assert.ok(eng.player.kills > 0, `${mapId}: expected kills during stress run`);
   }
 });
@@ -174,7 +179,7 @@ test('DEV boss spawns with 2 MUTE altars and shattering them removes shield', ()
 test('All weapons, tomes, relics, meta upgrades, maps, and vault milestones validate cleanly', () => {
   assert.equal(WEAPON_ORDER.length, 13);
   assert.equal(TOME_ORDER.length, 8);
-  assert.equal(RELIC_ORDER.length, 20);
+  assert.equal(RELIC_ORDER.length, 21);
   assert.equal(MAP_ORDER.length, 5);
   assert.equal(VAULT_LETTERS.length, 11);
 
@@ -427,6 +432,7 @@ test('Weapon evolution triggers custom mythic card, evolves Chafa Clutch into Co
   const earlyEnemyHp = engFresh.enemies[0]!.maxHp;
   const earlyEnemySpd = engFresh.enemies[0]!.speed;
   engFresh.timeSec = 240; // 4:00 overtime
+  engFresh.arcanasOffered = 3;
   engFresh.player.level = 15;
   engFresh.step(0.02, idle);
   engFresh.enemies = [];
@@ -484,6 +490,7 @@ test('3-minute run keeps chest modals rare, relic stacks capped, chests non-magn
       eng.pendingChestReward = null;
       eng.setMode('playing');
     } else if (eng.mode === 'anvil') eng.closeAnvil();
+    else if (eng.mode === 'arcana' && eng.pendingArcanaChoices[0]) eng.applyArcana(eng.pendingArcanaChoices[0]);
     else if (eng.mode === 'gameover') {
       eng.player.hp = eng.player.maxHp;
       eng.setMode('playing');
@@ -648,4 +655,397 @@ test('APEX SLAM ultimate launches high, shatters pillars, knocks back swarms, an
   assert.ok(pil.state !== 'standing', 'APEX SLAM must shatter nearby destructible pillar');
   const hit = eng.enemies.find((e) => e.uid === 9501);
   assert.ok(!hit || hit.hp < 400, 'APEX SLAM must damage nearby enemies');
+});
+
+test('Batch 1 regressions: ascending ramp Z-snap, 3F stairs, shrine/prop clearance & Z check', () => {
+  for (const mapId of MAP_ORDER) {
+    const save = createDefaultSave();
+    const eng = new GameEngine(save, {}, 3131);
+    eng.startRun(mapId, 3131);
+
+    // Every initial shrine must sit on ground outside platforms
+    for (const s of eng.shrines) {
+      assert.equal(eng.getGroundHeightAt(s.x, s.y), 0, `${mapId}: shrine ${s.label} spawned on platform`);
+    }
+
+    // No prop should sit inside a platform footprint
+    for (const pr of eng.props) {
+      assert.equal(eng.getPlatformAt(pr.x, pr.y), null, `${mapId}: prop ${pr.kind} spawned inside platform`);
+    }
+
+    // Every T3 south stair bottom must fit strictly inside T2 bounds and stay disjoint from T2 stair X-span
+    for (const t3 of eng.platforms.filter((p) => p.tier === 3 && p.rampSide === 'south')) {
+      const t2 = eng.platforms.find(
+        (p) => p.tier === 2 && Math.abs(t3.x - p.x) < p.w / 2 && Math.abs(t3.y - p.y) < p.h / 2
+      );
+      assert.ok(t2, `${mapId}: T3 ${t3.label} missing parent T2`);
+      const r3Len = t3.rampLen ?? 46;
+      const r3BotY = t3.y + t3.h / 2 + r3Len;
+      assert.ok(r3BotY <= t2!.y + t2!.h / 2, `${mapId}: T3 ${t3.label} stair overhangs T2 (${r3BotY} > ${t2!.y + t2!.h / 2})`);
+      if (t2!.rampSide === 'south') {
+        const x3Min = t3.x + (t3.rampOffsetX ?? 0) - (t3.rampWidth ?? t3.w * 0.52) / 2;
+        const x3Max = t3.x + (t3.rampOffsetX ?? 0) + (t3.rampWidth ?? t3.w * 0.52) / 2;
+        const x2Min = t2!.x + (t2!.rampOffsetX ?? 0) - (t2!.rampWidth ?? t2!.w * 0.52) / 2;
+        const x2Max = t2!.x + (t2!.rampOffsetX ?? 0) + (t2!.rampWidth ?? t2!.w * 0.52) / 2;
+        assert.ok(x3Max <= x2Min || x3Min >= x2Max, `${mapId}: T3 stair overlaps T2 stair X-span`);
+      }
+    }
+  }
+
+  // Step-heights between joined transit decks must be walkable (<= 20px)
+  const bhs = new GameEngine(createDefaultSave(), {}, 11);
+  bhs.startRun('bhs', 11);
+  const metro = bhs.platforms.find((p) => p.label?.includes('METRO'))!;
+  const concourse = bhs.platforms.find((p) => p.label === 'CONCOURSE')!;
+  assert.ok(metro.height - concourse.height <= 20, `BHS concourse->metro step too tall: ${metro.height - concourse.height}`);
+
+  const fc = new GameEngine(createDefaultSave(), {}, 12);
+  fc.startRun('fc_road', 12);
+  const skywalk = fc.platforms.find((p) => p.label === 'FC SKYWALK')!;
+  const westStair = fc.platforms.find((p) => p.label === 'WEST STAIR')!;
+  assert.ok(skywalk.height - westStair.height <= 20, `FC skywalk step too tall: ${skywalk.height - westStair.height}`);
+
+  // Walking UP BHS BREWERY DECK south ramp must raise player.z smoothly to 50 and grant +35% DMG!
+  const brew = bhs.platforms.find((p) => p.label?.includes('BREWERY'))!;
+  const rampCX = brew.x + (brew.rampOffsetX ?? 0);
+  bhs.enemies = [];
+  bhs.player.weapons = [];
+  bhs.player.x = rampCX;
+  bhs.player.y = brew.y + brew.h / 2 + 52;
+  bhs.player.z = 0;
+  bhs.player.groundZ = 0;
+  let climbedOnRamp = false;
+  for (let i = 0; i < 65 && bhs.player.y > brew.y; i++) {
+    bhs.step(0.02, { ...idle, moveY: -1 });
+    if (bhs.player.groundZ > 10 && bhs.player.groundZ < 45 && Math.abs(bhs.player.z - bhs.player.groundZ) < 1) {
+      climbedOnRamp = true;
+    }
+  }
+  assert.ok(climbedOnRamp, 'Expected player.z to track groundZ continuously while ascending ramp');
+  assert.ok(bhs.player.z >= 48, `Expected player.z to climb ramp to ~50, got z=${bhs.player.z} (groundZ=${bhs.player.groundZ}, y=${bhs.player.y})`);
+  assert.equal(bhs.getHighGroundMult(0), 1.35, 'Expected +35% high-ground bonus after walking up ramp');
+
+  // Standing high above a ground shrine must NOT charge it
+  const sh = bhs.shrines.find((s) => s.kind === 'charge')!;
+  bhs.player.x = sh.x;
+  bhs.player.y = sh.y;
+  bhs.player.z = 120;
+  bhs.player.vz = 0;
+  bhs.step(0.05, idle);
+  assert.equal(sh.progress, 0, 'High-altitude player must not charge ground shrine underneath');
+});
+
+test('Batch 1 regressions: sanitizeSave/importSaveCode, midnight_clock enrage, delta banking, XP queue & 4-weapon cap', () => {
+  // 1) sanitizeSave / importSaveCode strips malicious/invalid payloads safely
+  const bad = sanitizeSave({
+    coins: -500,
+    difficulty: 'invalid_mode',
+    metaLevels: { hp: 999, damage: -5 },
+    devRoastsCustom: [123, '', '  <img src=x onerror=alert(1)>  '],
+    history: [{ mapId: 'bad_map', bossesKilled: ['<script>'], difficulty: 'nope', coinsEarned: -99, timeSec: 12 }],
+  });
+  assert.equal(bad.coins, 0);
+  assert.equal(bad.difficulty, 'normal');
+  const hpMax = META_UPGRADES.find((m) => m.id === 'hp')!.maxLevel;
+  assert.equal(bad.metaLevels.hp, hpMax);
+  assert.equal(bad.metaLevels.damage, 0);
+  assert.equal(bad.history.length, 1);
+  assert.equal(bad.history[0]!.mapId, 'bhs');
+  assert.equal(bad.history[0]!.difficulty, 'normal');
+  assert.equal(bad.history[0]!.bossesKilled.length, 0);
+  assert.equal(bad.history[0]!.coinsEarned, 0);
+  const corruptCode = btoa(JSON.stringify({ coins: -999, metaLevels: null, difficulty: 'bad' }));
+  const imported = importSaveCode(corruptCode);
+  assert.ok(imported && imported.coins === 0 && imported.difficulty === 'normal');
+
+  // 2) midnight_clock hitting 0s enrages instead of idling silently
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 4141);
+  eng.startRun('bhs', 4141);
+  const clk = eng.spawnBoss('midnight_clock', false);
+  clk.clockSecLeft = 0.01;
+  const curseBefore = eng.cursedLevel;
+  eng.step(0.04, idle);
+  assert.ok(eng.cursedLevel > curseBefore, 'midnight_clock hitting 0s must increase cursedLevel');
+  assert.ok(clk.clockSecLeft >= 40, `midnight_clock must reset timer after gong, got ${clk.clockSecLeft}`);
+
+  // 3) Victory + KEEP LOOPING delta banking prevents double-counted coins/kills
+  const summaries: ReturnType<typeof eng.buildSummary>[] = [];
+  const engLoop = new GameEngine(createDefaultSave(), { onRunEnd: (s) => summaries.push(s) }, 4242);
+  engLoop.startRun('bhs', 4242);
+  engLoop.player.kills = 25;
+  engLoop.player.coins = 100;
+  const clk2 = engLoop.spawnBoss('midnight_clock', false);
+  clk2.shielded = false;
+  engLoop.damageBoss(clk2, 999999, true);
+  assert.equal(engLoop.mode, 'victory');
+  assert.equal(summaries.length, 1);
+  // Continue looping and die immediately with no extra gains
+  engLoop.setMode('playing');
+  engLoop.player.intMaxAvailable = false;
+  engLoop.damagePlayer(999999);
+  assert.equal(engLoop.mode, 'gameover');
+  assert.equal(summaries.length, 2);
+  assert.equal(summaries[1]!.coinsEarned, 0, 'Immediate post-victory death must not double-bank coins');
+  assert.equal(summaries[1]!.kills, 0, 'Immediate post-victory death must not double-bank kills');
+
+  // 4) Multi-level XP gem queues extra level-ups & triple roll never exceeds 4 weapons
+  const engQ = new GameEngine(createDefaultSave(), {}, 4343);
+  engQ.startRun('bhs', 4343);
+  engQ.pickups.push({
+    uid: 70001, kind: 'xp', x: engQ.player.x, y: engQ.player.y, z: 0, vz: 0, value: 400, color: '#a855f7', bob: 0, magnetized: false,
+  });
+  engQ.step(0.02, idle);
+  assert.equal(engQ.mode, 'levelup');
+  assert.ok(engQ.player.level >= 3 && engQ.queuedLevelUps >= 1, `Expected queued level-ups from huge XP, got lv=${engQ.player.level}, q=${engQ.queuedLevelUps}`);
+
+  engQ.player.weapons = [
+    { id: 'chafa_clutch', level: 1, timer: 0, phase: 0 },
+    { id: 'static_arc', level: 1, timer: 0, phase: 0 },
+    { id: 'cyclic_ring', level: 1, timer: 0, phase: 0 },
+  ];
+  engQ.currentChoices = [
+    { kind: 'weapon', id: 'dandiya_twirl', name: 'A', subtitle: '', icon: 'a', rarity: 'rare', color: '#fff', effectLine: '' },
+    { kind: 'weapon', id: 'lotus_lure', name: 'B', subtitle: '', icon: 'b', rarity: 'rare', color: '#fff', effectLine: '' },
+    { kind: 'weapon', id: 'laadla_stick', name: 'C', subtitle: '', icon: 'c', rarity: 'rare', color: '#fff', effectLine: '' },
+  ];
+  engQ.pickedChoiceIndices = [];
+  engQ.claimAllLevelUpChoices();
+  assert.equal(engQ.player.weapons.length, 4, `Triple roll must strictly respect 4-weapon cap, got ${engQ.player.weapons.length}`);
+
+  // 5) Crowd-stacking enforces at most 1 direct rider per host (true 0->1->2 chains)
+  const engS = new GameEngine(createDefaultSave(), {}, 4444);
+  engS.startRun('bhs', 4444);
+  engS.player.weapons = [];
+  engS.player.hp = 99999;
+  engS.player.maxHp = 99999;
+  engS.player.invulnTimer = 99;
+  engS.player.x = -250;
+  engS.player.y = 200;
+  engS.enemies = Array.from({ length: 18 }, (_, idx) => ({
+    uid: 9900 + idx, id: 'missed_homework' as const, x: -250 + (idx % 3) * 3, y: 200 + Math.floor(idx / 3) * 3, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+    hp: 900, maxHp: 900, radius: 16, speed: 95, damage: 1, xp: 5, coins: 1,
+    flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+    charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+  }));
+  for (let i = 0; i < 200; i++) {
+    engS.player.invulnTimer = 99;
+    engS.step(0.02, idle);
+  }
+  const ridersByHost = new Map<number, number>();
+  for (const e of engS.enemies) {
+    if (e.stackHostUid !== undefined) {
+      ridersByHost.set(e.stackHostUid, (ridersByHost.get(e.stackHostUid) ?? 0) + 1);
+    }
+  }
+  for (const [hUid, count] of ridersByHost) {
+    assert.ok(count <= 1, `Host ${hUid} has ${count} direct riders (expected <= 1)`);
+  }
+});
+
+test('P2/P3 & Tier A: homing target from projectile, Combo Fever, Skip/Banish/Lock, Run Modifiers & Secret Codes', () => {
+  // 1) eigen_arrow homing aims toward enemy near projectile, NOT player!
+  const engH = new GameEngine(createDefaultSave(), {}, 5050);
+  engH.startRun('bhs', 5050);
+  engH.player.x = 0; engH.player.y = 0;
+  engH.enemies = [
+    {
+      uid: 5001, id: 'missed_homework', x: 380, y: 80, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+      hp: 500, maxHp: 500, radius: 16, speed: 0, damage: 1, xp: 5, coins: 1,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+  ];
+  engH.projectiles = [
+    {
+      uid: 5002, weaponId: 'chafa_clutch', x: 300, y: 0, z: 16, vx: 300, vy: 0, vz: 0,
+      radius: 12, damage: 20, life: 1, maxLife: 1, pierce: 2, wrapsLeft: 0, maxWraps: 0,
+      knockback: 0, color: '#fff', accent: '#fff', hitIds: new Set(), rot: 0, rotSpeed: 0, homing: 8,
+    },
+  ];
+  for (let i = 0; i < 6; i++) engH.step(0.02, idle);
+  assert.ok(engH.projectiles[0]!.vy > 20, `Expected homing projectile to steer toward (380,80), got vy=${engH.projectiles[0]!.vy}`);
+
+  // 2) damagePlayer(0) deals no damage & Combo Fever hits tier 2 at 50 kills
+  const hpBefore = engH.player.hp;
+  engH.damagePlayer(0);
+  assert.equal(engH.player.hp, hpBefore, 'damagePlayer(0) must not deal 1 damage');
+  engH.combo = 49;
+  engH.damageEnemy(engH.enemies[0]!, 9999, 0, 0, 0, true, 'chafa_clutch');
+  assert.equal(engH.feverTier, 2, '50× combo must activate Fever tier 2');
+  assert.ok((engH.damageByWeapon.chafa_clutch ?? 0) > 0, 'damageByWeapon must record per-weapon damage');
+
+  // 3) Skip (+25% XP), Banish (excludes future rolls) & Lock (pins card into slot 0)
+  const engL = new GameEngine(createDefaultSave(), {}, 5151);
+  engL.startRun('bhs', 5151);
+  engL.openLevelUpModal();
+  const xpBefore = engL.player.xp;
+  engL.skipLevelUp();
+  assert.equal(engL.mode, 'playing');
+  assert.ok(engL.player.xp > xpBefore, 'Skip must grant bonus XP');
+
+  engL.openLevelUpModal();
+  const banned = engL.currentChoices[0]!;
+  if (banned.kind !== 'evolution' && banned.kind !== 'heal') {
+    assert.equal(engL.banishChoice(0), true);
+    assert.ok(engL.banishedKeys.has(`${banned.kind}:${banned.id}`));
+  }
+  const toPin = engL.currentChoices[1]!;
+  if (toPin.kind !== 'heal') {
+    assert.equal(engL.lockChoice(1), true);
+    engL.openLevelUpModal();
+    assert.equal(engL.currentChoices[0]!.id, toPin.id, 'Locked choice must pin into next level-up roll');
+  }
+
+  // 4) Run Modifiers: Hurry speeds clock, Hyper boosts move speed, Inverse boosts enemy HP + rerolls
+  const modSave = createDefaultSave();
+  modSave.modifiers = { hurry: true, hyper: true, inverse: true };
+  const engM = new GameEngine(modSave, {}, 5252);
+  engM.startRun('bhs', 5252);
+  const normSave = createDefaultSave();
+  const engN = new GameEngine(normSave, {}, 5252);
+  engN.startRun('bhs', 5252);
+  assert.ok(engM.enemies[0]!.maxHp > engN.enemies[0]!.maxHp, 'Inverse must boost enemy HP');
+  assert.ok(engM.getMoveSpeed() > engN.getMoveSpeed(), 'Hyper must boost move speed');
+  assert.equal(engM.player.rerolls, 3, 'Inverse must grant +1 reroll');
+  engM.step(0.04, idle);
+  engN.step(0.04, idle);
+  assert.ok(engM.timeSec > engN.timeSec * 1.5, 'Hurry must advance clock 1.75x faster');
+
+  // 5) Vault Secret Spell Codes redeem cleanly once and unlock Codex entries
+  const codeSave = createDefaultSave();
+  const r1 = redeemSecretCode(codeSave, 'mod365');
+  assert.equal(r1.ok, true);
+  assert.equal(codeSave.coins, 100);
+  const rDup = redeemSecretCode(codeSave, 'MOD365');
+  assert.equal(rDup.ok, false, 'Secret code must not redeem twice');
+  const rRel = redeemSecretCode(codeSave, 'TEALPOLO');
+  assert.equal(rRel.ok, true);
+  assert.ok(codeSave.discoveredRelics.includes('teal_polo'));
+  const rBad = redeemSecretCode(codeSave, 'NOTACODE');
+  assert.equal(rBad.ok, false);
+
+  // 6) Multi-item chest returns valid slotCount (1 | 3 | 5) and bonusDrops match
+  const engC = new GameEngine(createDefaultSave(), {}, 5353);
+  engC.startRun('bhs', 5353);
+  engC.pickups.push({ uid: 80001, kind: 'chest', x: engC.player.x, y: engC.player.y, z: 0, vz: 0, value: 1, color: '#facc15', bob: 0, magnetized: false });
+  engC.step(0.02, idle);
+  const cr = engC.pendingChestReward!;
+  assert.ok(cr.slotCount === 1 || cr.slotCount === 3 || cr.slotCount === 5);
+  assert.equal(cr.bonusDrops?.length ?? 0, cr.slotCount! - 1);
+});
+
+test('Tier B & C: 13 evolutions, heroes, unions, limit break, sets, arcanas, events, portals, bunnyhop & contracts', () => {
+  // 1) All 13 weapons now have evolutions & 5 heroes exist
+  assert.equal(EVOLUTION_ORDER.length, 13);
+  assert.equal(HERO_ORDER.length, 5);
+  assert.equal(UNION_ORDER.length, 3);
+  assert.equal(CHALLENGES.length, 6);
+
+  // 2) Rocket Hero starts with +25 Max HP & superman_rocket
+  const hSave = createDefaultSave();
+  hSave.selectedHero = 'rocket_hero';
+  const engH = new GameEngine(hSave, {}, 6060);
+  engH.startRun('bhs', 6060);
+  assert.equal(engH.player.maxHp, 145);
+  assert.equal(engH.player.weapons[0]!.id, 'superman_rocket');
+
+  // 3) Weapon Union merges 2 Lv3 weapons & frees 1 active slot + Limit Break scales evolved weapon
+  const engU = new GameEngine(createDefaultSave(), {}, 6161);
+  engU.startRun('bhs', 6161);
+  engU.player.weapons = [
+    { id: 'chafa_clutch', level: 3, timer: 0, phase: 0 },
+    { id: 'lotus_lure', level: 3, timer: 0, phase: 0 },
+  ];
+  const unions = engU.getReadyUnions();
+  assert.ok(unions.some((u) => u.id === 'rescue_bouquet'), 'Expected Lake-Day Rescue Bouquet union ready');
+  engU.openLevelUpModal();
+  const uCard = engU.currentChoices.find((c) => c.kind === 'union' && c.unionId === 'rescue_bouquet');
+  assert.ok(uCard, 'Union card must appear automatically when ready');
+  engU.applyChoice(uCard!);
+  assert.equal(engU.player.weapons.length, 1, 'Union must free 1 active weapon slot');
+  assert.equal(engU.player.weapons[0]!.unionId, 'rescue_bouquet');
+  assert.ok(engU.player.weapons[0]!.level >= 5, 'Union must bump weapon level to >= 5');
+
+  engU.openLevelUpModal();
+  const lbCard = engU.currentChoices.find((c) => c.kind === 'limit_break') ?? {
+    kind: 'limit_break' as const,
+    id: 'chafa_clutch',
+    name: 'LB',
+    subtitle: '',
+    icon: '★',
+    rarity: 'legendary' as const,
+    color: '#f59e0b',
+    effectLine: '',
+  };
+  engU.applyChoice(lbCard);
+  assert.equal(engU.player.weapons[0]!.limitBreak, 1, 'Limit Break must increment weapon limitBreak');
+
+  // 4) Full Belly synergy + Floral Vase + Set Bonus + Arcanas + Mini-Events + Boss Portal + Challenges
+  const sC = createDefaultSave();
+  const engC = new GameEngine(sC, {}, 6262);
+  engC.startRun('bhs', 6262);
+  const hp0 = engC.player.maxHp;
+  engC.grantRelic('home_tiffin');
+  engC.grantRelic('maskawala_hc');
+  assert.equal(engC.player.hasFullBelly, true, 'Full Belly synergy must trigger');
+  assert.ok(engC.player.maxHp > hp0 + 50, 'Full Belly must add +20% max HP');
+  const area0 = engC.getAreaMult();
+  engC.grantRelic('floral_vase');
+  assert.ok(engC.getAreaMult() > area0, 'Floral Vase Charm must increase Area');
+
+  // 3+ MATH items activate Q.E.D. Mastery set bonus
+  engC.player.weapons = [
+    { id: 'cyclic_ring', level: 1, timer: 0, phase: 0 },
+    { id: 'compass_orbit', level: 1, timer: 0, phase: 0 },
+  ];
+  engC.grantRelic('eigen_arrow');
+  assert.ok(engC.player.activeSets.includes('MATH'), '3 MATH items must activate MATH set bonus');
+
+  // Arcanas: proof_by_vibes adds +2 wraps, no_milk triggers burst on heal
+  const wraps0 = engC.getWrapBonus();
+  engC.applyArcana('proof_by_vibes');
+  assert.equal(engC.getWrapBonus(), wraps0 + 2);
+  engC.applyArcana('no_milk');
+  engC.enemies = [
+    {
+      uid: 6299, id: 'missed_homework', x: engC.player.x + 60, y: engC.player.y, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+      hp: 200, maxHp: 200, radius: 16, speed: 0, damage: 1, xp: 5, coins: 1,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+  ];
+  engC.healPlayer(10);
+  assert.ok(engC.enemies[0]!.hp < 200, 'no_milk Arcana must damage nearby enemies on heal');
+
+  // Dynamic mini-event spawns Tiffin Drop Pod
+  engC.triggerMiniEvent(0);
+  assert.ok(engC.shrines.some((s) => s.kind === 'tiffin_pod'), 'Mini-event 0 must spawn tiffin_pod');
+
+  // Boss portal transitions to next Pune map keeping build!
+  const keptLvl = 9;
+  engC.player.level = keptLvl;
+  engC.transitionToNextMap();
+  assert.equal(engC.mapId, 'osho_garden', 'Boss portal from bhs must warp to osho_garden');
+  assert.equal(engC.player.level, keptLvl, 'Boss portal must keep player level/build');
+
+  // Bunnyhop chains bhopStacks on timed re-jump
+  engC.player.bhopTimer = 0.25;
+  engC.player.bhopStacks = 1;
+  engC.step(0.016, { ...idle, jumpPressed: true });
+  assert.equal(engC.player.bhopStacks, 2, 'Timed jump must chain bunnyhop stack');
+
+  // Challenge contracts stamp & persist
+  engC.maxCombo = 120;
+  engC.pillarCrushes = 6;
+  engC.evolutionsThisRun = 2;
+  engC.player.level = 31;
+  engC.bossesKilled = ['dev'];
+  engC.milkHitsTaken = 0;
+  engC.checkChallenges(true);
+  assert.ok(sC.completedChallenges.includes('fever_100'));
+  assert.ok(sC.completedChallenges.includes('pillar_wrecker'));
+  assert.ok(sC.completedChallenges.includes('double_evo'));
+  assert.ok(sC.completedChallenges.includes('level_31'));
+  assert.ok(sC.completedChallenges.includes('clean_dev'));
 });

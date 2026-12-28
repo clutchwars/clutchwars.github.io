@@ -8,7 +8,7 @@ export const TOMES: Record<TomeId, TomeDef> = {
     lore: 'Integers wrap around so they are cyclic and TRUE infinity. Every level wraps projectiles around the screen edges again!',
     icon: '↻',
     color: '#8f6cff',
-    effectText: '+1 Wrap · +12% Atk Spd',
+    effectText: '+1 Wrap · +10% Atk Spd',
   },
   tome_induction: {
     id: 'tome_induction',
@@ -44,7 +44,7 @@ export const TOMES: Record<TomeId, TomeDef> = {
     lore: 'Continuously deforms every weapon hitbox until your attacks fill half of Pune—from Baner Hills to FC Road.',
     icon: '◎',
     color: '#fb7185',
-    effectText: '+18% AoE & Projectile Size',
+    effectText: '+12% AoE & Projectile Size',
   },
   fc_attendance: {
     id: 'fc_attendance',
@@ -71,7 +71,7 @@ export const TOMES: Record<TomeId, TomeDef> = {
     lore: 'Rings a crisp brass school bell that blasts enemies away while shaving every weapon cooldown.',
     icon: '🛎',
     color: '#fb923c',
-    effectText: '-9% Cooldown · Bell Shockwave',
+    effectText: '-8% Cooldown · Bell Shockwave',
   },
 };
 

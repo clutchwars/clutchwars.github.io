@@ -131,8 +131,8 @@ export class SoundEngine {
       const data = this.noiseBuf.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
     }
   }
 
@@ -166,7 +166,7 @@ export class SoundEngine {
 
   startMusic(): void {
     this.musicPlaying = true;
-    if (this.musicEnabled) this.startMusicLoop();
+    if (this.musicEnabled && this.musicTimer === null) this.startMusicLoop();
   }
 
   stopMusic(): void {

@@ -1,14 +1,17 @@
 import { BOSSES } from './data/bosses.ts';
 import { ENEMIES } from './data/enemies.ts';
-import { MAPS } from './data/maps.ts';
+import { ARCANA_ORDER, ARCANAS, CHALLENGES, HEROES, ITEM_TAGS, SET_BONUSES, UNION_ORDER, UNIONS, type UnionDef } from './data/extras.ts';
+import { MAP_ORDER, MAPS } from './data/maps.ts';
 import { STICKY_NOTE_MESSAGES } from './data/meta.ts';
 import { RELICS, RELIC_ORDER } from './data/relics.ts';
 import { TOMES, TOME_ORDER } from './data/tomes.ts';
 import { EVOLUTION_ORDER, EVOLUTIONS, WEAPONS, WEAPON_ORDER, getEvolutionByTome, getEvolutionByWeapon } from './data/weapons.ts';
 import { SeededRng } from './rng.ts';
 import type {
+  ArcanaId,
   BossEntity,
   BossId,
+  ChallengeId,
   ChestReward,
   DifficultyId,
   EnemyEntity,
@@ -18,6 +21,7 @@ import type {
   GameMode,
   HudToast,
   InputState,
+  ItemTag,
   LevelUpRoll,
   LightningArc,
   MapId,
@@ -70,6 +74,7 @@ export const MAX_RELIC_STACKS: Record<RelicId, number> = {
   mandala_blessing: 3,
   krishna_flute: 2,
   hanuman_resolve: 2,
+  floral_vase: 3,
   lesson_plan: 4,
   fake_real_receipt: 4,
   cold_hands_glove: 4,
@@ -110,7 +115,10 @@ export interface EngineCallbacks {
     | 'reel_stop'
     | 'jackpot'
     | 'evolution', pitch?: number) => void;
-  onDiscovery?: (kind: 'weapon' | 'tome' | 'relic' | 'enemy' | 'boss', id: string) => void;
+  onDiscovery?: (kind: 'weapon' | 'tome' | 'relic' | 'enemy' | 'boss' | 'evolution', id: string) => void;
+  onPersist?: () => void;
+  onHaptic?: (ms: number) => void;
+  onMapTransition?: (mapId: MapId) => void;
   onRunEnd?: (summary: RunSummary) => void;
 }
 
@@ -189,6 +197,31 @@ export class GameEngine {
   lastMinuteAnnounced = 0;
   chestsOpened = 0;
   elitesKilled = 0;
+  queuedLevelUps = 0;
+  queuedChests: boolean[] = [];
+  intMaxUsedThisRun = false;
+  banishedKeys = new Set<string>();
+  lockedChoice: UpgradeChoice | null = null;
+  damageByWeapon: Partial<Record<WeaponId, number>> = {};
+  feverTier = 0;
+  pendingArcanaChoices: ArcanaId[] = [];
+  nextArcanaTime = 45;
+  arcanasOffered = 0;
+  nextEventIdx = 0;
+  echoSlamTimer = 0;
+  milkHitsTaken = 0;
+  evolutionsThisRun = 0;
+  private sepGrid = new Map<number, EnemyEntity[]>();
+  private sepPool: EnemyEntity[][] = [];
+  private sepUsedKeys: number[] = [];
+  runBankedBaseline: {
+    coinsEarned: number;
+    kills: number;
+    bonks: number;
+    wraps: number;
+    bossesKilledLen: number;
+    damageDone: number;
+  } | null = null;
 
   constructor(save: SaveData, callbacks: EngineCallbacks = {}, seed: number = Date.now()) {
     this.save = save;
@@ -196,8 +229,8 @@ export class GameEngine {
     this.rng = new SeededRng(seed);
     this.player = this.createPlayer();
     this.generatePlatforms();
-    this.generateProps();
     this.spawnInitialShrines();
+    this.generateProps();
     this.generatePillars();
   }
 
@@ -241,6 +274,21 @@ export class GameEngine {
     this.lastMinuteAnnounced = 0;
     this.chestsOpened = 0;
     this.elitesKilled = 0;
+    this.queuedLevelUps = 0;
+    this.queuedChests = [];
+    this.intMaxUsedThisRun = false;
+    this.banishedKeys.clear();
+    this.lockedChoice = null;
+    this.damageByWeapon = {};
+    this.feverTier = 0;
+    this.pendingArcanaChoices = [];
+    this.nextArcanaTime = 45;
+    this.arcanasOffered = 0;
+    this.nextEventIdx = 0;
+    this.echoSlamTimer = 0;
+    this.milkHitsTaken = 0;
+    this.evolutionsThisRun = 0;
+    this.runBankedBaseline = null;
 
     this.enemies = [];
     this.bosses = [];
@@ -266,8 +314,8 @@ export class GameEngine {
     this.camX = this.player.x;
     this.camY = this.player.y;
     this.generatePlatforms();
-    this.generateProps();
     this.spawnInitialShrines();
+    this.generateProps();
     this.generatePillars();
     this.spawnInitialWave();
     this.pushToast(`${MAPS[mapId].name} · Loop 0`, MAPS[mapId].accent, '✨');
@@ -276,7 +324,8 @@ export class GameEngine {
 
   private createPlayer(): PlayerState {
     const ml = this.save.metaLevels;
-    const maxHp = 120 + (ml.hp ?? 0) * 15;
+    const hero = HEROES[this.save.selectedHero ?? 'teal_polo_duo'] ?? HEROES.teal_polo_duo;
+    const maxHp = 120 + (ml.hp ?? 0) * 15 + (hero.hpBonus ?? 0);
     return {
       x: 0,
       y: 0,
@@ -314,7 +363,7 @@ export class GameEngine {
       highGround: false,
       squash: 1,
       flashTimer: 0,
-      weapons: [{ id: 'chafa_clutch', level: 1, timer: 0.2, phase: 0 }],
+      weapons: [{ id: (HEROES[this.save.selectedHero ?? 'teal_polo_duo'] ?? HEROES.teal_polo_duo).starterWeapon, level: 1, timer: 0.2, phase: 0 }],
       tomes: [],
       relics: {},
       hasHoldMyHand: false,
@@ -324,15 +373,24 @@ export class GameEngine {
       handholdTimer: 10,
       confettiTimer: 31,
       timer555Acc: 0,
-      chaiSpeedTimer: 0,
+      hotChocSpeedTimer: 0,
       tiffinHealTimer: 8,
       fluteTimer: 9,
       supermanTimer: 0,
       happyMistTimer: 0,
       scooterDashTimer: 0,
       killSpeedTimer: 0,
-      rerolls: 2,
+      rerolls: 2 + (this.save.modifiers?.inverse ? 1 : 0),
+      banishes: 2 + (this.save.modifiers?.inverse ? 1 : 0),
+      locks: 1,
       speedBoost: 1,
+      bhopStacks: 0,
+      bhopTimer: 0,
+      arcanas: [],
+      hasFullBelly: false,
+      floralVaseTimer: 11,
+      activeSets: [],
+      midnightCrown: false,
     };
   }
 
@@ -365,11 +423,13 @@ export class GameEngine {
         // Starter 2-story Craft Brewery Cafe (east edge clear, Floor 2 perched cleanly northwest!)
         addPlat({
           x: 330, y: -45, w: 286, h: 146, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'rect', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: 68, rampWidth: 84,
           topColor: '#f4ebff', sideColor: '#9e84b8', trimColor: '#fff7ed', awningColor: '#ff7aa8', label: 'BREWERY DECK ▲',
         });
         addPlat({
           x: 274, y: -74, w: 144, h: 90, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          shape: 'octagon', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 50, rampOffsetX: 0, rampWidth: 64,
           topColor: '#fff3e6', sideColor: '#c988a5', trimColor: '#fde68a', awningColor: '#ff7aa8', label: 'ROOFTOP BAR ▲',
         });
@@ -378,11 +438,13 @@ export class GameEngine {
         // Northwest: Long Elevated Metro Station Platform + Ticketing Kiosk
         addPlat({
           x: -445, y: -275, w: 420, h: 88, height: 66, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'pastel_concrete',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -120, rampWidth: 82,
           topColor: '#ede9fe', sideColor: '#7e5ea6', trimColor: '#ddd6fe', awningColor: '#a855f7', label: 'METRO LINE 3 ▲',
         });
         addPlat({
-          x: -175, y: -275, w: 132, h: 108, height: 42, baseZ: 0, tier: 1, style: 'stone_plaza',
+          x: -175, y: -275, w: 132, h: 108, height: 48, baseZ: 0, tier: 1, style: 'stone_plaza',
+          shape: 'diamond', texture: 'pastel_concrete',
           rampSide: 'south', rampFromZ: 0, rampWidth: 70,
           topColor: '#faf5ff', sideColor: '#a78bfa', trimColor: '#fff7ed', label: 'CONCOURSE',
         });
@@ -390,33 +452,39 @@ export class GameEngine {
         // Southeast: 3-Story Stepped Rooftop Nightclub Tower (0 -> 52 -> 104 -> 154!)
         addPlat({
           x: 470, y: 390, w: 330, h: 168, height: 52, baseZ: 0, tier: 1, style: 'stone_plaza',
+          shape: 'rect', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -92, rampWidth: 88,
           topColor: '#f3e8ff', sideColor: '#8f72b0', trimColor: '#fff7ed', label: 'STREET LEVEL ▲',
         });
         addPlat({
           x: 520, y: 362, w: 214, h: 118, height: 104, baseZ: 52, tier: 2, style: 'cafe_awning',
+          shape: 'pagoda_eaves', texture: 'roof_tiles',
           rampSide: 'south', rampFromZ: 52, rampOffsetX: -36, rampWidth: 70,
           topColor: '#fce7f3', sideColor: '#be6c9a', trimColor: '#fde68a', awningColor: '#f43f5e', label: '2F · LOUNGE',
         });
         addPlat({
           x: 572, y: 338, w: 126, h: 82, height: 154, baseZ: 104, tier: 3, style: 'step_tower',
-          rampSide: 'south', rampFromZ: 104, rampOffsetX: 0, rampWidth: 58,
+          shape: 'circle', texture: 'veined_marble',
+          rampSide: 'south', rampFromZ: 104, rampOffsetX: 0, rampWidth: 54, rampLen: 36,
           topColor: '#fffbeb', sideColor: '#9e84b8', trimColor: '#fbbf24', label: '3F · SKY CLUB ★',
         });
 
         // South Food-Stall Strip + Two Tiny Parkour Kiosks
         addPlat({
           x: -210, y: 465, w: 340, h: 98, height: 58, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'rect', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampWidth: 86,
           topColor: '#fff1f2', sideColor: '#b57b98', trimColor: '#fff7ed', awningColor: '#fb7185', label: 'FOOD STALL ROW ▲',
         });
         addPlat({
           x: -510, y: 420, w: 112, h: 86, height: 34, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'octagon', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampWidth: 56,
           topColor: '#fff7ed', sideColor: '#c08497', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'BHS KIOSK',
         });
         addPlat({
           x: -60, y: -575, w: 116, h: 88, height: 38, baseZ: 0, tier: 1, style: 'sky_terrace',
+          shape: 'diamond', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampWidth: 58,
           topColor: '#fef3c7', sideColor: '#b08968', trimColor: '#fde68a', label: 'POP-UP KIOSK',
         });
@@ -428,19 +496,22 @@ export class GameEngine {
         // Southeast cozy raised wooden slab (leaves central lily-pad stream wide open!)
         addPlat({
           x: 310, y: 120, w: 230, h: 128, height: 46, baseZ: 0, tier: 1, style: 'bamboo_deck',
+          shape: 'rect', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampWidth: 78,
           topColor: '#eef4d6', sideColor: '#7c9460', trimColor: '#fef9c3', awningColor: '#65a30d', label: 'BAMBOO DECK ▲',
         });
-        addJumpPad(150, 110, '#84cc16');
+        addJumpPad(145, 132, '#84cc16');
 
         // Left & Right twin arched footbridges spanning the garden paths
         addPlat({
           x: -440, y: -35, w: 300, h: 82, height: 54, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -70, rampWidth: 74,
           topColor: '#f5e4c3', sideColor: '#9c754d', trimColor: '#fef08a', awningColor: '#84cc16', label: 'STREAM BRIDGE ▲',
         });
         addPlat({
           x: 420, y: -195, w: 270, h: 78, height: 58, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampWidth: 72,
           topColor: '#f3e5c5', sideColor: '#94704c', trimColor: '#fef08a', awningColor: '#65a30d', label: 'LOTUS BRIDGE ▲',
         });
@@ -448,42 +519,48 @@ export class GameEngine {
         // Northeast Grand 3-Story Bamboo Pagoda Sanctuary (0 -> 48 -> 98 -> 148!)
         addPlat({
           x: 480, y: -495, w: 336, h: 168, height: 48, baseZ: 0, tier: 1, style: 'stone_plaza',
+          shape: 'organic_slab', texture: 'moss_stone',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -88, rampWidth: 88,
           topColor: '#e9f2d5', sideColor: '#6f8556', trimColor: '#fef9c3', label: 'STONE GARDEN ▲',
         });
         addPlat({
           x: 480, y: -522, w: 224, h: 120, height: 98, baseZ: 48, tier: 2, style: 'bamboo_deck',
-          rampSide: 'south', rampFromZ: 48, rampOffsetX: -32, rampWidth: 68,
+          shape: 'pagoda_eaves', texture: 'roof_tiles',
+          rampSide: 'south', rampFromZ: 48, rampOffsetX: -24, rampWidth: 64, rampLen: 40,
           topColor: '#f6e7c4', sideColor: '#9c754d', trimColor: '#fde68a', awningColor: '#65a30d', label: '2F · PAGODA',
         });
         addPlat({
-          x: 480, y: -544, w: 124, h: 80, height: 148, baseZ: 98, tier: 3, style: 'step_tower',
-          rampSide: 'south', rampFromZ: 98, rampOffsetX: 0, rampWidth: 58,
+          x: 480, y: -544, w: 128, h: 92, height: 148, baseZ: 98, tier: 3, style: 'step_tower',
+          shape: 'octagon', texture: 'wood_planks',
+          rampSide: 'south', rampFromZ: 98, rampOffsetX: 32, rampWidth: 48, rampLen: 28,
           topColor: '#fffbeb', sideColor: '#8d6c45', trimColor: '#fbbf24', label: '3F · SANCTUM ★',
         });
 
-        // South Stepped Meditation Amphitheater (wide low base + twin bamboo ledges)
+        // South Stepped Meditation Amphitheater (wide circular slab + octagon deck!)
         addPlat({
-          x: -45, y: 495, w: 420, h: 118, height: 38, baseZ: 0, tier: 1, style: 'stone_plaza',
+          x: -45, y: 495, w: 420, h: 132, height: 38, baseZ: 0, tier: 1, style: 'stone_plaza',
+          shape: 'circle', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampWidth: 96,
           topColor: '#ecf3d6', sideColor: '#788e5e', trimColor: '#fef9c3', label: 'AMPHITHEATER ▲',
         });
         addPlat({
-          x: -185, y: 472, w: 132, h: 84, height: 78, baseZ: 38, tier: 2, style: 'bamboo_deck',
-          rampSide: 'south', rampFromZ: 38, rampWidth: 58,
+          x: -145, y: 472, w: 132, h: 82, height: 78, baseZ: 38, tier: 2, style: 'bamboo_deck',
+          shape: 'octagon', texture: 'moss_stone',
+          rampSide: 'south', rampFromZ: 38, rampWidth: 56, rampLen: 34,
           topColor: '#f6e7c4', sideColor: '#9c754d', trimColor: '#fde68a', label: 'MEDITATION ▲',
         });
 
-        // Parkour Stepping Stones across the mossy meadow (clear of MASKAWALA shrine)!
+        // Organic Rounded Mossy Stepping Stones across the meadow (clear of MASKAWALA shrine)!
         for (const st of [
           { x: -425, y: 345, h: 32, lbl: 'STONE 1' },
           { x: -270, y: 405, h: 48, lbl: 'STONE 2' },
           { x: -105, y: 345, h: 36, lbl: 'STONE 3' },
         ]) {
           addPlat({
-            x: st.x, y: st.y, w: 104, h: 82, height: st.h, baseZ: 0, tier: 1, style: 'stone_plaza',
+            x: st.x, y: st.y, w: 112, h: 88, height: st.h, baseZ: 0, tier: 1, style: 'stone_plaza',
+            shape: 'organic_slab', texture: 'moss_stone',
             rampSide: 'none',
-            topColor: '#f1f5e6', sideColor: '#7d8f70', trimColor: '#d9f99d', label: st.lbl,
+            topColor: '#eef4de', sideColor: '#7d8f70', trimColor: '#d9f99d', label: st.lbl,
           });
         }
         break;
@@ -494,11 +571,13 @@ export class GameEngine {
         // East Starter 2-Story Corner Bookshop & Cafe (keeps FC Road center wide open!)
         addPlat({
           x: 375, y: -15, w: 268, h: 162, height: 50, baseZ: 0, tier: 1, style: 'brick_veranda',
+          shape: 'rect', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -54, rampWidth: 80,
           topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'BOOKSHOP ROW ▲',
         });
         addPlat({
           x: 424, y: -48, w: 146, h: 98, height: 102, baseZ: 50, tier: 2, style: 'cafe_awning',
+          shape: 'pagoda_eaves', texture: 'roof_tiles',
           rampSide: 'south', rampFromZ: 50, rampOffsetX: 0, rampWidth: 64,
           topColor: '#fff3e6', sideColor: '#9d6b53', trimColor: '#fde68a', awningColor: '#e15b64', label: 'BOOK LOFT ▲',
         });
@@ -507,6 +586,7 @@ export class GameEngine {
         // East Side Short Juice/Chaat Kiosk joined below Bookshop Row
         addPlat({
           x: 410, y: 270, w: 132, h: 96, height: 38, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'octagon', texture: 'wood_planks',
           rampSide: 'south', rampFromZ: 0, rampWidth: 62,
           topColor: '#fef3c7', sideColor: '#c08462', trimColor: '#fffbeb', awningColor: '#f59e0b', label: 'CHAAT STALL',
         });
@@ -514,6 +594,7 @@ export class GameEngine {
         // West Side: Long Brick College Veranda Arcade
         addPlat({
           x: -435, y: 145, w: 168, h: 310, height: 54, baseZ: 0, tier: 1, style: 'brick_veranda',
+          shape: 'rect', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampWidth: 80,
           topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'WEST ARCADE ▲',
         });
@@ -521,33 +602,39 @@ export class GameEngine {
         // Northwest: Hero 3-Story Gothic Campus Clocktower Library (0 -> 50 -> 102 -> 156!)
         addPlat({
           x: -475, y: -320, w: 344, h: 170, height: 50, baseZ: 0, tier: 1, style: 'brick_veranda',
+          shape: 'rect', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: 88, rampWidth: 86,
           topColor: '#f7e9d8', sideColor: '#a86f50', trimColor: '#fffbeb', label: 'CAMPUS QUAD ▲',
         });
         addPlat({
           x: -512, y: -348, w: 220, h: 122, height: 102, baseZ: 50, tier: 2, style: 'stone_plaza',
+          shape: 'octagon', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 50, rampOffsetX: 38, rampWidth: 68,
           topColor: '#f3e5f5', sideColor: '#8d6452', trimColor: '#fde68a', label: '2F · LIBRARY',
         });
         addPlat({
-          x: -548, y: -372, w: 124, h: 82, height: 156, baseZ: 102, tier: 3, style: 'step_tower',
-          rampSide: 'south', rampFromZ: 102, rampOffsetX: 0, rampWidth: 58,
+          x: -548, y: -372, w: 126, h: 90, height: 156, baseZ: 102, tier: 3, style: 'step_tower',
+          shape: 'circle', texture: 'moss_stone',
+          rampSide: 'south', rampFromZ: 102, rampOffsetX: -22, rampWidth: 50, rampLen: 34,
           topColor: '#fffbeb', sideColor: '#9b5c42', trimColor: '#fbbf24', label: '3F · BELFRY ★',
         });
 
         // South: Wide Pedestrian Skywalk bridging BOTH sides of FC Road!
         addPlat({
-          x: -280, y: 540, w: 150, h: 112, height: 42, baseZ: 0, tier: 1, style: 'brick_veranda',
+          x: -280, y: 540, w: 150, h: 112, height: 48, baseZ: 0, tier: 1, style: 'brick_veranda',
+          shape: 'diamond', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampWidth: 70,
           topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'WEST STAIR',
         });
         addPlat({
           x: 0, y: 540, w: 430, h: 82, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'pastel_concrete',
           rampSide: 'none',
           topColor: '#f7ebd9', sideColor: '#9d6b53', trimColor: '#fde68a', awningColor: '#1f9e7a', label: 'FC SKYWALK',
         });
         addPlat({
-          x: 280, y: 540, w: 150, h: 112, height: 42, baseZ: 0, tier: 1, style: 'brick_veranda',
+          x: 280, y: 540, w: 150, h: 112, height: 48, baseZ: 0, tier: 1, style: 'brick_veranda',
+          shape: 'diamond', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampWidth: 70,
           topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'EAST STAIR',
         });
@@ -557,62 +644,69 @@ export class GameEngine {
       case 'streets_of_europe': {
         // ---- STREETS OF EUROPE: Symmetrical Fountain Courtyard, North Belltower & Corner Balconies ----
         // Central fountain stays 100% open & unobstructed!
-        // East Starter 2-Story Terracotta Balcony
         addPlat({
           x: 375, y: 0, w: 224, h: 184, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'rect', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampWidth: 78,
           topColor: '#fdf1e2', sideColor: '#bf7956', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'EAST BALCONY ▲',
         });
         addPlat({
           x: 416, y: -32, w: 128, h: 98, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          shape: 'pagoda_eaves', texture: 'roof_tiles',
           rampSide: 'south', rampFromZ: 50, rampWidth: 58,
-          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', label: 'TERRACE ▲',
+          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'TERRACE ▲',
         });
         addJumpPad(190, 40, '#fb7185');
 
-        // West Symmetrical Balcony Wing
         addPlat({
           x: -375, y: 0, w: 224, h: 184, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          shape: 'rect', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampWidth: 78,
           topColor: '#fdf1e2', sideColor: '#bf7956', trimColor: '#fde68a', awningColor: '#fb7185', label: 'WEST BALCONY ▲',
         });
         addPlat({
           x: -416, y: -32, w: 128, h: 98, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          shape: 'pagoda_eaves', texture: 'roof_tiles',
           rampSide: 'south', rampFromZ: 50, rampWidth: 58,
-          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', label: 'LOGGIA ▲',
+          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', awningColor: '#fb7185', label: 'LOGGIA ▲',
         });
 
         // North Centered 3-Story Italianate Belltower (Campanile!) straight north of the fountain
         addPlat({
           x: 0, y: -475, w: 344, h: 162, height: 50, baseZ: 0, tier: 1, style: 'stone_plaza',
+          shape: 'circle', texture: 'cobble_paver',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -88, rampWidth: 88,
           topColor: '#fdf1e2', sideColor: '#b97856', trimColor: '#fde68a', label: 'PIAZZA BASE ▲',
         });
         addPlat({
-          x: 0, y: -502, w: 214, h: 114, height: 100, baseZ: 50, tier: 2, style: 'brick_veranda',
-          rampSide: 'south', rampFromZ: 50, rampOffsetX: 34, rampWidth: 68,
+          x: 0, y: -508, w: 214, h: 108, height: 100, baseZ: 50, tier: 2, style: 'brick_veranda',
+          shape: 'octagon', texture: 'terracotta_brick',
+          rampSide: 'south', rampFromZ: 50, rampOffsetX: 28, rampWidth: 60, rampLen: 38,
           topColor: '#fef3c7', sideColor: '#a8643a', trimColor: '#fde68a', label: '2F · GALLERY',
         });
         addPlat({
-          x: 0, y: -524, w: 122, h: 80, height: 152, baseZ: 100, tier: 3, style: 'step_tower',
-          rampSide: 'south', rampFromZ: 100, rampWidth: 58,
+          x: 0, y: -528, w: 128, h: 84, height: 152, baseZ: 100, tier: 3, style: 'step_tower',
+          shape: 'octagon', texture: 'roof_tiles',
+          rampSide: 'south', rampFromZ: 100, rampOffsetX: -36, rampWidth: 46, rampLen: 26,
           topColor: '#fffbeb', sideColor: '#b45309', trimColor: '#fbbf24', label: '3F · BELLTOWER ★',
         });
 
         // South Grand Romanesque Archway Arcade Bridge
         addPlat({
           x: 0, y: 470, w: 460, h: 88, height: 60, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'terracotta_brick',
           rampSide: 'south', rampFromZ: 0, rampWidth: 96,
           topColor: '#fdf1e2', sideColor: '#b45309', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'ARCH ARCADE ▲',
         });
 
-        // 4 Petite Corner Flower Balconies symmetrically framing the square!
+        // 4 Petite Circular Corner Flower Balconies symmetrically framing the square!
         for (const c of [
           { x: -535, y: -420 }, { x: 535, y: -420 },
           { x: -535, y: 430 }, { x: 535, y: 430 },
         ]) {
           addPlat({
-            x: c.x, y: c.y, w: 124, h: 98, height: 64, baseZ: 0, tier: 1, style: 'sky_terrace',
+            x: c.x, y: c.y, w: 126, h: 102, height: 64, baseZ: 0, tier: 1, style: 'sky_terrace',
+            shape: 'circle', texture: 'cobble_paver',
             rampSide: 'south', rampFromZ: 0, rampWidth: 60,
             topColor: '#fff7ed', sideColor: '#c17d5a', trimColor: '#fde68a', label: 'BALCONY',
           });
@@ -622,40 +716,43 @@ export class GameEngine {
 
       case 'phoenix_mall': {
         // ---- PHOENIX MARKETCITY: Symmetrical Glass Atrium, Cross-Catwalks & 3-Story Food Court Dome ----
-        // Keep central lotus medallion gleaming and unobstructed!
-        // East Starter 2-Story Atrium Wing
         addPlat({
           x: 415, y: -15, w: 210, h: 250, height: 50, baseZ: 0, tier: 1, style: 'glass_atrium',
+          shape: 'rect', texture: 'veined_marble',
           rampSide: 'south', rampFromZ: 0, rampWidth: 82,
           topColor: '#e7f8fa', sideColor: '#56939d', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'EAST ATRIUM ▲',
         });
         addPlat({
           x: 425, y: -55, w: 146, h: 112, height: 102, baseZ: 50, tier: 2, style: 'glass_atrium',
+          shape: 'diamond', texture: 'glass_grid',
           rampSide: 'south', rampFromZ: 50, rampWidth: 64,
           topColor: '#f8fafc', sideColor: '#64748b', trimColor: '#fde68a', label: 'MEZZANINE ▲',
         });
         addJumpPad(215, 25, '#fde047');
 
-        // West Parallel Glass Wing
         addPlat({
           x: -415, y: -15, w: 210, h: 250, height: 50, baseZ: 0, tier: 1, style: 'glass_atrium',
+          shape: 'rect', texture: 'veined_marble',
           rampSide: 'south', rampFromZ: 0, rampWidth: 82,
           topColor: '#e7f8fa', sideColor: '#56939d', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'WEST ATRIUM ▲',
         });
         addPlat({
           x: -425, y: -55, w: 146, h: 112, height: 102, baseZ: 50, tier: 2, style: 'glass_atrium',
+          shape: 'diamond', texture: 'glass_grid',
           rampSide: 'south', rampFromZ: 50, rampWidth: 64,
           topColor: '#f8fafc', sideColor: '#64748b', trimColor: '#fde68a', label: 'BOUTIQUE ▲',
         });
 
-        // Twin Long Glass Catwalk Skybridges North & South connecting West <-> East!
+        // Twin Long Curved Glass Catwalk Skybridges North & South connecting West <-> East!
         addPlat({
           x: 0, y: -440, w: 480, h: 86, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'glass_grid',
           rampSide: 'south', rampFromZ: 0, rampWidth: 90,
           topColor: '#e0f2fe', sideColor: '#0e7490', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'NORTH CATWALK ▲',
         });
         addPlat({
           x: 0, y: 455, w: 480, h: 86, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          shape: 'arch_bridge', texture: 'glass_grid',
           rampSide: 'south', rampFromZ: 0, rampWidth: 90,
           topColor: '#e0f2fe', sideColor: '#0e7490', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'SOUTH CATWALK ▲',
         });
@@ -663,23 +760,27 @@ export class GameEngine {
         // Northeast 3-Story Food Court & Cinema Skylight Dome (0 -> 52 -> 104 -> 156!)
         addPlat({
           x: 470, y: -460, w: 320, h: 158, height: 52, baseZ: 0, tier: 1, style: 'glass_atrium',
+          shape: 'circle', texture: 'veined_marble',
           rampSide: 'south', rampFromZ: 0, rampOffsetX: -84, rampWidth: 84,
           topColor: '#e7f8fa', sideColor: '#4c828c', trimColor: '#fde68a', label: 'FOOD COURT ▲',
         });
         addPlat({
           x: 505, y: -488, w: 210, h: 112, height: 104, baseZ: 52, tier: 2, style: 'glass_atrium',
+          shape: 'octagon', texture: 'glass_grid',
           rampSide: 'south', rampFromZ: 52, rampOffsetX: -28, rampWidth: 66,
           topColor: '#f8fafc', sideColor: '#566d7e', trimColor: '#fde68a', label: '2F · CINEMA',
         });
         addPlat({
-          x: 540, y: -512, w: 126, h: 82, height: 156, baseZ: 104, tier: 3, style: 'step_tower',
-          rampSide: 'south', rampFromZ: 104, rampWidth: 58,
+          x: 540, y: -512, w: 126, h: 90, height: 156, baseZ: 104, tier: 3, style: 'step_tower',
+          shape: 'circle', texture: 'glass_grid',
+          rampSide: 'south', rampFromZ: 104, rampOffsetX: 28, rampWidth: 50, rampLen: 30,
           topColor: '#fffbeb', sideColor: '#0e7490', trimColor: '#fbbf24', label: '3F · SKYLIGHT ★',
         });
 
         // Northwest Sleek Glass Elevator Lookout Tower
         addPlat({
           x: -490, y: -455, w: 170, h: 132, height: 84, baseZ: 0, tier: 2, style: 'step_tower',
+          shape: 'diamond', texture: 'veined_marble',
           rampSide: 'south', rampFromZ: 0, rampWidth: 72,
           topColor: '#f0fdfa', sideColor: '#0e7490', trimColor: '#fbbf24', label: 'GLASS TOWER ▲',
         });
@@ -739,10 +840,64 @@ export class GameEngine {
     }
   }
 
+  private isPointInsidePlatform(x: number, y: number, pl: PlatformEntity, pad = 0): boolean {
+    const hw = pl.w / 2 + pad;
+    const hh = pl.h / 2 + pad;
+    const dx = Math.abs(x - pl.x);
+    const dy = Math.abs(y - pl.y);
+    if (dx > hw || dy > hh) return false;
+    const shape = pl.shape ?? 'rect';
+    if (shape === 'circle' || shape === 'organic_slab') {
+      return (dx * dx) / (hw * hw) + (dy * dy) / (hh * hh) <= 1;
+    }
+    if (shape === 'diamond') {
+      return dx / hw + dy / hh <= 1.04;
+    }
+    if (shape === 'octagon') {
+      const c = 0.28;
+      if (dx > hw * (1 - c) && dy > hh * (1 - c)) {
+        return (dx - hw * (1 - c)) / (hw * c) + (dy - hh * (1 - c)) / (hh * c) <= 1;
+      }
+    }
+    return true;
+  }
+
+  private isNearAnyRamp(x: number, y: number, pad = 0): boolean {
+    for (const pl of this.platforms) {
+      if (pl.rampSide === 'none') continue;
+      const rampLen = pl.rampLen ?? 46;
+      if (pl.rampSide === 'south') {
+        const cx = pl.x + (pl.rampOffsetX ?? 0);
+        const halfSpan = (pl.rampWidth ?? pl.w * 0.52) / 2 + pad;
+        if (Math.abs(x - cx) <= halfSpan && y >= pl.y + pl.h / 2 - 4 - pad && y <= pl.y + pl.h / 2 + rampLen + pad) {
+          return true;
+        }
+      } else if (pl.rampSide === 'west') {
+        const halfSpan = pl.h * 0.3 + pad;
+        if (Math.abs(y - pl.y) <= halfSpan && x <= pl.x - pl.w / 2 + 4 + pad && x >= pl.x - pl.w / 2 - rampLen - pad) {
+          return true;
+        }
+      } else if (pl.rampSide === 'east') {
+        const halfSpan = pl.h * 0.3 + pad;
+        if (Math.abs(y - pl.y) <= halfSpan && x >= pl.x + pl.w / 2 - 4 - pad && x <= pl.x + pl.w / 2 + rampLen + pad) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isClearOfTerrain(x: number, y: number, rad: number): boolean {
+    if (this.platforms.some((pl) => this.isPointInsidePlatform(x, y, pl, rad + 18))) return false;
+    if (this.isNearAnyRamp(x, y, rad + 12)) return false;
+    if (this.shrines.some((s) => Math.hypot(x - s.x, y - s.y) < s.radius + rad + 18)) return false;
+    return true;
+  }
+
   getPlatformAt(x: number, y: number): PlatformEntity | null {
     let best: PlatformEntity | null = null;
     for (const pl of this.platforms) {
-      if (Math.abs(x - pl.x) <= pl.w / 2 && Math.abs(y - pl.y) <= pl.h / 2) {
+      if (this.isPointInsidePlatform(x, y, pl)) {
         if (!best || pl.height > best.height) best = pl;
       }
     }
@@ -753,7 +908,7 @@ export class GameEngine {
     if (pl.rampSide === 'none') return null;
     const baseZ = pl.rampFromZ ?? pl.baseZ ?? 0;
     const deltaH = Math.max(1, pl.height - baseZ);
-    const rampLen = 46;
+    const rampLen = pl.rampLen ?? 46;
     if (pl.rampSide === 'south') {
       const cx = pl.x + (pl.rampOffsetX ?? 0);
       const halfSpan = (pl.rampWidth ?? pl.w * 0.52) / 2;
@@ -780,7 +935,7 @@ export class GameEngine {
   getGroundHeightAt(x: number, y: number): number {
     let h = 0;
     for (const pl of this.platforms) {
-      if (Math.abs(x - pl.x) <= pl.w / 2 && Math.abs(y - pl.y) <= pl.h / 2) {
+      if (this.isPointInsidePlatform(x, y, pl)) {
         if (pl.height > h) h = pl.height;
       } else {
         const rh = this.getRampHeightAt(x, y, pl);
@@ -831,8 +986,9 @@ export class GameEngine {
     const p = this.player;
     const dropBonus = Math.min(0.45, Math.max(0, (this.ultLaunchStartZ + 180) / 560));
     const radius = 270 * (1 + dropBonus * 0.4) * this.getAreaMult();
-    const dmg = 150 * this.getDamageMult() * (1 + dropBonus);
+    const dmg = 150 * this.getDamageMult() * (1 + dropBonus) * (this.getHero().ultMult ?? 1);
     p.ultActiveAir = false;
+    this.callbacks.onHaptic?.(45);
     p.invulnTimer = Math.max(p.invulnTimer, 0.55);
     p.squash = 0.52;
     p.bonks += 1;
@@ -1002,6 +1158,8 @@ export class GameEngine {
           const y = this.rng.range(-HALF_WORLD + 240, HALF_WORLD - 240);
           if (Math.hypot(x - this.player.x, y - this.player.y) < 340) continue;
           if (this.platforms.some((pl) => Math.abs(x - pl.x) < pl.w / 2 + 54 && Math.abs(y - pl.y) < pl.h / 2 + 54)) continue;
+          if (this.shrines.some((s) => Math.hypot(x - s.x, y - s.y) < s.radius + 64)) continue;
+          if (this.props.some((pr) => pr.kind === 'jump_pad' && Math.hypot(x - pr.x, y - pr.y) < pr.radius + 48)) continue;
           if (this.pillars.some((pi) => Math.hypot(x - pi.x, y - pi.y) < 170)) continue;
           const maxHp = Math.round(90 * Math.pow(this.difficultyMult, 0.45));
           this.pillars.push({
@@ -1059,7 +1217,9 @@ export class GameEngine {
       { x: -175, y: 150 },
       { x: 240, y: 210 },
     ];
+    const padRad = map.feature === 'static_marble' || map.feature === 'nali_bamboo' ? 66 : 31;
     for (const p of nearPads) {
+      if (!this.isClearOfTerrain(p.x, p.y, padRad)) continue;
       this.props.push({
         uid: this.uidSeq++,
         kind:
@@ -1074,7 +1234,7 @@ export class GameEngine {
         y: p.y,
         w: map.feature === 'static_marble' || map.feature === 'nali_bamboo' ? 140 : 62,
         h: map.feature === 'static_marble' || map.feature === 'nali_bamboo' ? 92 : 62,
-        radius: map.feature === 'static_marble' || map.feature === 'nali_bamboo' ? 66 : 31,
+        radius: padRad,
         color:
           map.feature === 'static_marble'
             ? '#1e8896'
@@ -1088,10 +1248,11 @@ export class GameEngine {
     }
 
     const tryPlaceProp = (rad: number): { x: number; y: number } | null => {
-      for (let attempt = 0; attempt < 24; attempt++) {
+      for (let attempt = 0; attempt < 36; attempt++) {
         const x = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
         const y = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
         if (Math.hypot(x, y) < 240) continue;
+        if (!this.isClearOfTerrain(x, y, rad)) continue;
         if (this.props.some((ex) => Math.hypot(x - ex.x, y - ex.y) < ex.radius + rad + 28)) continue;
         return { x, y };
       }
@@ -1179,27 +1340,51 @@ export class GameEngine {
 
   private spawnInitialShrines(): void {
     this.spawnShrineAt('charge', 180, -240);
-    this.spawnShrineAt('greed', -250, -220);
+    this.spawnShrineAt('greed', -215, -135);
     this.spawnShrineAt('hot_choc', -210, 290);
-    this.spawnShrineAt('curse', 320, 260);
-    this.spawnShrineAt('anvil', 0, -470);
+    this.spawnShrineAt('curse', 245, 295);
+    this.spawnShrineAt('anvil', 0, -285);
   }
 
-  private spawnShrineAt(kind: ShrineKind, x: number, y: number, bossUid?: number, labelOverride?: string): ShrineEntity {
-    const meta: Record<ShrineKind, { label: string; color: string; radius: number }> = {
+  private spawnShrineAt(kind: ShrineKind | 'tiffin_pod' | 'boss_portal', x: number, y: number, bossUid?: number, labelOverride?: string): ShrineEntity {
+    const meta: Record<ShrineKind | 'tiffin_pod' | 'boss_portal', { label: string; color: string; radius: number }> = {
       charge: { label: 'CHARGE', color: '#f472b6', radius: 62 },
       greed: { label: 'GREED ×2', color: '#facc15', radius: 44 },
       curse: { label: 'DEV BELL', color: '#fb7185', radius: 44 },
       anvil: { label: 'ANVIL', color: '#38bdf8', radius: 44 },
       hot_choc: { label: 'MASKAWALA', color: '#9a3412', radius: 48 },
+      tiffin_pod: { label: 'TIFFIN POD', color: '#2563eb', radius: 48 },
+      boss_portal: { label: 'NEXT MAP ↗', color: '#8b5cf6', radius: 52 },
     };
     const m = meta[kind];
+    const rad = bossUid ? 64 : m.radius;
+    let sx = Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, x));
+    let sy = Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, y));
+    const isClear = (cx: number, cy: number) =>
+      !this.platforms.some((pl) => this.isPointInsidePlatform(cx, cy, pl, rad + 18)) &&
+      !this.isNearAnyRamp(cx, cy, rad + 12) &&
+      !this.pillars.some((pi) => pi.state === 'standing' && Math.hypot(cx - pi.x, cy - pi.y) < pi.radius + rad + 16);
+    if (!isClear(sx, sy)) {
+      outer: for (let ring = 1; ring <= 6; ring++) {
+        const dist = ring * 68;
+        for (let k = 0; k < 12; k++) {
+          const ang = (k / 12) * Math.PI * 2;
+          const cx = Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, sx + Math.cos(ang) * dist));
+          const cy = Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, sy + Math.sin(ang) * dist));
+          if (isClear(cx, cy)) {
+            sx = cx;
+            sy = cy;
+            break outer;
+          }
+        }
+      }
+    }
     const s: ShrineEntity = {
       uid: this.uidSeq++,
       kind,
-      x: Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, x)),
-      y: Math.max(-HALF_WORLD + 120, Math.min(HALF_WORLD - 120, y)),
-      radius: bossUid ? 64 : m.radius,
+      x: sx,
+      y: sy,
+      radius: rad,
       progress: 0,
       used: false,
       active: true,
@@ -1227,39 +1412,88 @@ export class GameEngine {
   getRelicStacks(id: RelicId): number {
     return this.player.relics[id] ?? 0;
   }
+  private getHero() {
+    return HEROES[this.save.selectedHero ?? 'teal_polo_duo'] ?? HEROES.teal_polo_duo;
+  }
+  hasArcana(id: ArcanaId): boolean {
+    return this.player.arcanas.includes(id);
+  }
+  private getArtMult(): number {
+    return this.hasArcana('art_sketchbook') ? 1.4 : 1;
+  }
+  private getChallengeCoinBonus(): number {
+    return 1 + (this.save.completedChallenges?.length ?? 0) * 0.02;
+  }
+  private recomputeSets(): void {
+    const counts: Record<ItemTag, number> = { CLUTCH: 0, MATH: 0, PUNE: 0, ART: 0, FESTIVE: 0 };
+    for (const w of this.player.weapons) {
+      for (const tag of ITEM_TAGS[w.id] ?? []) counts[tag] += 1;
+    }
+    for (const [id, st] of Object.entries(this.player.relics)) {
+      if ((st ?? 0) <= 0) continue;
+      for (const tag of ITEM_TAGS[id as RelicId] ?? []) counts[tag] += 1;
+    }
+    const prev = new Set(this.player.activeSets);
+    const next: ItemTag[] = [];
+    (Object.keys(counts) as ItemTag[]).forEach((tag) => {
+      if (counts[tag] >= 3) {
+        next.push(tag);
+        if (!prev.has(tag)) {
+          const sb = SET_BONUSES[tag];
+          this.pushToast(`SET BONUS: ${sb.name} (${sb.effect})`, '#7c3aed', sb.icon);
+          this.callbacks.onSound?.('synergy');
+        }
+      }
+    });
+    this.player.activeSets = next;
+  }
   getDamageMult(): number {
     const ml = this.save.metaLevels;
+    const mathSet = this.player.activeSets.includes('MATH') ? 1.18 : 1;
     return (
       (1 + (ml.damage ?? 0) * 0.08 + this.getRelicStacks('gold_star_sticker') * 0.14) *
-      (this.player.happyMistTimer > 0 ? 1.15 : 1)
+      (this.player.happyMistTimer > 0 ? 1.15 : 1) *
+      mathSet
     );
   }
   getAttackSpeedMult(): number {
-    return Math.max(0.45, (1 - this.getTomeLevel('tome_bell') * 0.08) / (1 + this.getTomeLevel('modulo') * 0.1));
+    const fest = this.player.activeSets.includes('FESTIVE') ? 0.82 : 1;
+    return Math.max(0.4, ((1 - this.getTomeLevel('tome_bell') * 0.08) / (1 + this.getTomeLevel('modulo') * 0.1)) * fest);
   }
   getAreaMult(): number {
-    return Math.min(1.55, 1 + this.getTomeLevel('topology') * 0.12);
+    const artSet = this.player.activeSets.includes('ART') ? 0.18 : 0;
+    const vase = this.getRelicStacks('floral_vase') > 0 ? 0.1 * this.getArtMult() : 0;
+    return Math.min(1.8, 1 + this.getTomeLevel('topology') * 0.12 + artSet + vase);
   }
   getKnockbackMult(): number {
-    return 1 + this.getTomeLevel('clutch_grip') * 0.2 + this.getRelicStacks('strict_teacher_glare') * 0.4;
+    const clutchSet = this.player.activeSets.includes('CLUTCH') ? 0.2 : 0;
+    return 1 + this.getTomeLevel('clutch_grip') * 0.2 + this.getRelicStacks('strict_teacher_glare') * 0.4 + clutchSet;
   }
   getCritChance(): number {
     return Math.min(
-      0.72,
+      0.85,
       0.08 +
         this.getTomeLevel('qed') * 0.1 +
         this.getRelicStacks('flower_clutch') * 0.2 +
-        this.getRelicStacks('mikasa_scarf') * 0.15
+        this.getRelicStacks('mikasa_scarf') * 0.15 +
+        (this.hasArcana('proof_by_vibes') ? 0.12 : 0) +
+        (this.player.activeSets.includes('MATH') ? 0.15 : 0)
     );
   }
   getCritMult(): number {
     return 1.85 + this.getTomeLevel('qed') * 0.28;
   }
   getWrapBonus(): number {
-    return 1 + this.getTomeLevel('modulo');
+    return 1 + this.getTomeLevel('modulo') + (this.hasArcana('proof_by_vibes') ? 2 : 0);
   }
   getLuck(): number {
-    return 1 + (this.save.metaLevels.luck ?? 0) * 0.1 + this.getTomeLevel('fc_attendance') * 0.18;
+    return (
+      1 +
+      (this.save.metaLevels.luck ?? 0) * 0.1 +
+      this.getTomeLevel('fc_attendance') * 0.18 +
+      (this.getHero().luckBonus ?? 0) +
+      (this.player.activeSets.includes('FESTIVE') ? 0.15 : 0)
+    );
   }
   getMagnetRadius(): number {
     return (
@@ -1273,14 +1507,19 @@ export class GameEngine {
   getMoveSpeed(): number {
     const p = this.player;
     const base = 225;
+    const bhopStep = this.hasArcana('baner_downhill') ? 0.15 : 0.12;
     const mult = Math.min(
-      1.85,
-      1 +
+      2.1,
+      (1 +
         (this.save.metaLevels.speed ?? 0) * 0.06 +
         this.getTomeLevel('bhs_stroll') * 0.1 +
-        (p.chaiSpeedTimer > 0 ? 0.35 : 0) +
+        (p.hotChocSpeedTimer > 0 ? 0.35 : 0) +
         (p.happyMistTimer > 0 ? 0.18 : 0) +
-        (p.killSpeedTimer > 0 ? 0.24 : 0)
+        (p.killSpeedTimer > 0 ? 0.24 : 0) +
+        (this.save.modifiers?.hyper ? 0.22 : 0) +
+        (p.activeSets.includes('PUNE') ? 0.15 : 0) +
+        p.bhopStacks * bhopStep) *
+        (this.getHero().speedMult ?? 1)
     );
     return base * mult * p.speedBoost;
   }
@@ -1291,8 +1530,19 @@ export class GameEngine {
   // ---- MAIN UPDATE STEP ----
   step(rawDt: number, input: InputState): void {
     const dt = Math.min(0.05, Math.max(0, rawDt));
-    // Update subtle toasts/flash even when paused on modals? Only during playing.
     if (this.mode !== 'playing') return;
+
+    // Drain any queued level-up / chest modals cleanly before advancing the next frame
+    if (this.queuedLevelUps > 0) {
+      this.queuedLevelUps -= 1;
+      this.openLevelUpModal();
+      return;
+    }
+    if (this.queuedChests.length > 0) {
+      const isBoss = this.queuedChests.shift()!;
+      this.openChest(isBoss);
+      return;
+    }
 
     if (this.hitstop > 0) {
       this.hitstop = Math.max(0, this.hitstop - dt);
@@ -1300,7 +1550,8 @@ export class GameEngine {
       return;
     }
 
-    this.timeSec += dt;
+    const hurryMult = this.save.modifiers?.hurry ? 1.75 : 1;
+    this.timeSec += dt * hurryMult;
     this.shake = Math.max(0, this.shake - dt * 28);
     this.screenFlash = Math.max(0, this.screenFlash - dt * 2.8);
     this.activeBossBannerTimer = Math.max(0, this.activeBossBannerTimer - dt);
@@ -1310,7 +1561,10 @@ export class GameEngine {
 
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
-      if (this.comboTimer <= 0) this.combo = 0;
+      if (this.comboTimer <= 0) {
+        this.combo = 0;
+        this.feverTier = 0;
+      }
     }
 
     // Progressive scaling tied to time, player level, curse & loops (+ exponential minute escalation!)
@@ -1331,6 +1585,38 @@ export class GameEngine {
       this.pushToast(msg, '#e11d48', '⚠');
       this.screenFlash = Math.max(this.screenFlash, 0.22);
       this.screenFlashColor = '#ffe4e6';
+    }
+
+    // Dynamic In-Run Mini-Events!
+    const eventSchedule = [52, 95, 145, 195];
+    if (this.nextEventIdx < eventSchedule.length && this.timeSec >= eventSchedule[this.nextEventIdx]!) {
+      this.triggerMiniEvent(this.nextEventIdx);
+      this.nextEventIdx += 1;
+    }
+
+    // Sticky-Note Arcanas (up to 3 rule-bending blessings per run!)
+    if (this.arcanasOffered < 3 && this.timeSec >= this.nextArcanaTime && this.mode === 'playing') {
+      this.arcanasOffered += 1;
+      this.nextArcanaTime += this.arcanasOffered === 1 ? 75 : 95;
+      this.openArcanaModal();
+      return;
+    }
+
+    // Ghop Ghop Ghop echo slam follow-up!
+    if (this.echoSlamTimer > 0) {
+      this.echoSlamTimer -= dt;
+      if (this.echoSlamTimer <= 0) {
+        const p = this.player;
+        const r = 135 * this.getAreaMult();
+        this.addParticle({ x: p.x, y: p.y, z: p.groundZ + 4, vx: 0, vy: 0, vz: 0, size: r, color: '#d97706', life: 0.26, maxLife: 0.26, shape: 'ring', rot: 0, rotSpeed: 0 });
+        this.callbacks.onSound?.('plop');
+        for (const e of this.enemies) {
+          if (Math.hypot(e.x - p.x, e.y - p.y) <= r + e.radius) {
+            this.damageEnemy(e, 34 * this.getDamageMult(), 0, 0, 220, false);
+            e.stunTimer = Math.max(e.stunTimer, 0.55);
+          }
+        }
+      }
     }
 
     this.updatePlayer(dt, input);
@@ -1357,12 +1643,16 @@ export class GameEngine {
     p.slamCooldown = Math.max(0, p.slamCooldown - dt);
     p.jumpCooldown = Math.max(0, p.jumpCooldown - dt);
     p.jumpPadFatigue = Math.max(0, p.jumpPadFatigue - dt);
-    p.chaiSpeedTimer = Math.max(0, p.chaiSpeedTimer - dt);
+    p.hotChocSpeedTimer = Math.max(0, p.hotChocSpeedTimer - dt);
     p.happyMistTimer = Math.max(0, p.happyMistTimer - dt);
     p.scooterDashTimer = Math.max(0, p.scooterDashTimer - dt);
     p.killSpeedTimer = Math.max(0, p.killSpeedTimer - dt);
     p.supermanTimer = Math.max(0, p.supermanTimer - dt);
     p.intMaxFlash = Math.max(0, p.intMaxFlash - dt);
+    if (p.bhopTimer > 0) {
+      p.bhopTimer -= dt;
+      if (p.bhopTimer <= 0) p.bhopStacks = 0;
+    }
     p.squash += (1 - p.squash) * Math.min(1, dt * 14);
     p.ultCharge = Math.min(100, p.ultCharge + dt * 1.9);
 
@@ -1387,12 +1677,13 @@ export class GameEngine {
     // Dash!
     if (input.dashPressed && p.dashCooldown <= 0 && p.dashTimer <= 0) {
       p.dashTimer = 0.18;
-      p.dashCooldown = Math.max(0.45, 0.85 - this.getTomeLevel('tome_bell') * 0.06);
+      p.dashCooldown = Math.max(0.36, 0.85 - this.getTomeLevel('tome_bell') * 0.06) * (this.getHero().dashCdMult ?? 1);
       p.invulnTimer = Math.max(p.invulnTimer, 0.24);
       p.dashDirX = mag > 0.08 ? nx : p.facingX;
       p.dashDirY = mag > 0.08 ? ny : p.facingY;
       p.squash = 1.28;
-      if (this.getRelicStacks('retro_scooter') > 0) {
+      this.callbacks.onHaptic?.(14);
+      if (this.getRelicStacks('retro_scooter') > 0 || this.getHero().startsWithScooter) {
         p.scooterDashTimer = 0.26;
         p.dashTimer = 0.24;
         this.callbacks.onSound?.('scooter');
@@ -1403,6 +1694,15 @@ export class GameEngine {
       this.burstParticles(p.x, p.y, p.z + 10, '#fff0f6', 9, 'star', 140);
       if (this.getRelicStacks('flower_clutch') > 0) {
         this.fireClutchVolley(2 * this.getRelicStacks('flower_clutch'));
+      }
+      // Static Season Arcana: dashing zaps up to 5 nearby enemies!
+      if (this.hasArcana('static_season')) {
+        const targets = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.y - p.y) < 280).slice(0, 5);
+        for (const t of targets) {
+          this.addArc(p.x, p.y, t.x, t.y, '#38bdf8', 3, p.z + 12);
+          this.damageEnemy(t, 28 * this.getDamageMult(), 0, 0, 120, false);
+        }
+        if (targets.length > 0) this.callbacks.onSound?.('zap');
       }
     }
 
@@ -1420,6 +1720,14 @@ export class GameEngine {
         p.jumpBuffer = 0;
         p.slamming = false;
         p.squash = 1.32;
+        if (p.bhopTimer > 0) {
+          p.bhopStacks = Math.min(3, p.bhopStacks + 1);
+          p.bhopTimer = 0.85;
+          if (p.bhopStacks >= 2) this.addFloat(p.x, p.y, p.z + 36, `BHOP ×${p.bhopStacks}!`, '#10b981', 12, false);
+        } else {
+          p.bhopStacks = 1;
+          p.bhopTimer = 0.85;
+        }
         this.callbacks.onSound?.('jump');
         this.burstParticles(p.x, p.y, p.z + 2, '#fff7ed', 7, 'dot', 110);
       } else if (p.z > p.groundZ + 38 && !p.slamming && p.slamCooldown <= 0) {
@@ -1481,7 +1789,7 @@ export class GameEngine {
 
     // Soft 2.5D multi-story cliff collision: walk smoothly floor-to-floor via stairs, or jump up!
     for (const pl of this.platforms) {
-      const insideNext = Math.abs(nextX - pl.x) < pl.w / 2 + p.radius * 0.4 && Math.abs(nextY - pl.y) < pl.h / 2 + p.radius * 0.4;
+      const insideNext = this.isPointInsidePlatform(nextX, nextY, pl, p.radius * 0.4);
       const onRampNext = this.getRampHeightAt(nextX, nextY, pl) !== null;
       const onRampOld = this.getRampHeightAt(oldX, oldY, pl) !== null;
       if (insideNext && pl.height - p.z > 20 && !onRampNext && !onRampOld) {
@@ -1500,9 +1808,13 @@ export class GameEngine {
     p.x = nextX;
     p.y = nextY;
     p.groundZ = this.getGroundHeightAt(p.x, p.y);
-    // Keep player snug on descending ramps instead of floating!
-    if (p.vz <= 0 && p.z > p.groundZ && p.z - p.groundZ <= 14 && !p.ultActiveAir && !p.slamming) {
-      p.z = p.groundZ;
+    // Keep player snug on BOTH ascending and descending ramps instead of floating or sinking under stairs!
+    if (p.vz <= 0 && !p.ultActiveAir && !p.slamming) {
+      if (p.z > p.groundZ && p.z - p.groundZ <= 14) {
+        p.z = p.groundZ;
+      } else if (p.z < p.groundZ && p.groundZ - p.z <= 22) {
+        p.z = p.groundZ;
+      }
     }
     p.highGround = p.groundZ >= 42 || p.z >= 36;
 
@@ -1550,6 +1862,7 @@ export class GameEngine {
           // Normal hop landing stays a crisp dodge — no free spam shockwave nuke!
           p.squash = 0.85;
           p.storedCapDmg = 0;
+          p.bhopTimer = Math.max(p.bhopTimer, 0.36);
           this.burstParticles(p.x, p.y, p.groundZ + 2, '#fff7ed', 4, 'dot', 75);
         }
       }
@@ -1563,16 +1876,20 @@ export class GameEngine {
     const radBase = heavy ? 128 : 88;
     const dropBonus = Math.min(0.5, Math.max(0, (this.bonkStartZ - p.groundZ) / 170));
     const radius = radBase * this.getAreaMult() * (1 + dropBonus * 0.25 + this.getTomeLevel('bhs_stroll') * 0.18 + (this.save.metaLevels.jump ?? 0) * 0.06);
-    const hanumanMult = 1 + this.getRelicStacks('hanuman_resolve') * 0.35;
+    const hanumanMult = 1 + this.getRelicStacks('hanuman_resolve') * 0.35 * this.getArtMult();
+    const bhopSlamMult = this.hasArcana('baner_downhill') ? 1 + p.bhopStacks * 0.12 : 1;
     const dmg =
       ((heavy ? 30 : 12) *
         this.getDamageMult() *
+        bhopSlamMult *
         (1 + dropBonus + this.getTomeLevel('bhs_stroll') * 0.22 + (this.save.metaLevels.jump ?? 0) * 0.12) +
         p.storedCapDmg) *
       hanumanMult;
     p.storedCapDmg = 0;
     this.bonkStartZ = p.groundZ;
     this.addUltCharge(heavy ? 5.5 : 2);
+    if (this.hasArcana('ghop_echo')) this.echoSlamTimer = 0.38;
+    if (heavy) this.callbacks.onHaptic?.(25);
 
     this.shake = Math.max(this.shake, heavy ? 11 : 5);
     if (heavy) this.hitstop = Math.max(this.hitstop, 0.04);
@@ -1582,7 +1899,7 @@ export class GameEngine {
     this.addParticle({
       x: p.x,
       y: p.y,
-      z: 3,
+      z: p.groundZ + 3,
       vx: 0,
       vy: 0,
       vz: 0,
@@ -1721,14 +2038,18 @@ export class GameEngine {
   private updateShrines(dt: number): void {
     const p = this.player;
     for (const s of this.shrines) {
+      if (this.mode !== 'playing') break;
       s.bob += dt * 2.8;
       if (s.used) continue;
+      const shrineZ = this.getGroundHeightAt(s.x, s.y);
       const d = Math.hypot(p.x - s.x, p.y - s.y);
-      const inside = d <= s.radius + p.radius * 0.65;
+      const inside = d <= s.radius + p.radius * 0.65 && Math.abs(p.z - shrineZ) < 34;
 
       if (s.kind === 'charge') {
         if (inside) {
-          const shrineSpeed = 1 + this.getRelicStacks('mandala_blessing') * 0.25;
+          const shrineSpeed =
+            (1 + this.getRelicStacks('mandala_blessing') * 0.25 * this.getArtMult()) *
+            (this.player.activeSets.includes('ART') ? 1.2 : 1);
           s.progress = Math.min(1, s.progress + (dt * shrineSpeed) / (s.isBossAltar ? 2.7 : 4.2));
           if (this.rng.chance(0.35)) {
             this.addParticle({
@@ -1776,7 +2097,7 @@ export class GameEngine {
               }
             } else {
               this.pendingUpgradeRarityBoost = 0.45;
-              this.openLevelUpModal();
+              this.enqueueLevelUp();
               this.pushToast('CHARGE SHRINE! Boosted Roll!', '#ec4899', '✨');
             }
           }
@@ -1802,13 +2123,25 @@ export class GameEngine {
           this.pushToast(`DEV BELL RUNG! ${BOSSES[alt].name} arrived!`, '#e11d48', '🔔');
         } else if (s.kind === 'hot_choc') {
           s.used = true;
-          const heal = Math.round(p.maxHp * 0.42);
-          p.hp = Math.min(p.maxHp, p.hp + heal);
-          p.chaiSpeedTimer = 7.5;
+          const heal = Math.round(p.maxHp * 0.42 * (p.hasFullBelly ? 1.15 : 1));
+          this.healPlayer(heal, '🍫');
+          p.hotChocSpeedTimer = 7.5;
           this.callbacks.onSound?.('levelup');
           this.burstParticles(s.x, s.y, 12, '#fef3c7', 16, 'heart', 150);
-          this.addFloat(p.x, p.y, 38, `+${heal} 🍫`, '#7c2d12', 18, true);
           this.pushToast('Maskawala Hot Chocolate! +42% HP + Zoomies!', '#7c2d12', '🍫');
+        } else if (s.kind === 'tiffin_pod') {
+          s.used = true;
+          const heal = Math.round(p.maxHp * 0.45 * (p.hasFullBelly ? 1.15 : 1));
+          this.healPlayer(heal, '🍱');
+          p.coins += 28;
+          p.xp += Math.round(p.xpNeed * 0.4);
+          this.callbacks.onSound?.('jackpot');
+          this.burstParticles(s.x, s.y, 16, '#38bdf8', 24, 'confetti', 220);
+          this.pushToast('TIFFIN DROP POD! +HP, +28 Coins & +XP!', '#2563eb', '🍱');
+        } else if (s.kind === 'boss_portal') {
+          s.used = true;
+          this.transitionToNextMap();
+          break;
         } else if (s.kind === 'anvil') {
           if (this.anvilGraceTimer <= 0) {
             if (p.coins >= 25) {
@@ -1866,25 +2199,32 @@ export class GameEngine {
       ow.phase += dt * (2.6 + ow.level * 0.25);
 
       if (ow.id === 'compass_orbit') {
-        // Continuous orbiting geometry compasses
-        const count = def.baseCount + Math.floor(ow.level / 2);
-        const orbitRad = def.baseRange * this.getAreaMult() + ow.level * 8;
+        // Continuous orbiting geometry compasses (evolves -> Golden Ratio Blade Ring!)
+        const evolved = Boolean(ow.evolved);
+        const lbMult = 1 + (ow.limitBreak ?? 0) * 0.18;
+        const count = evolved ? 6 : def.baseCount + Math.floor(ow.level / 2);
+        const orbitRad = def.baseRange * this.getAreaMult() + ow.level * 8 + (evolved ? 22 : 0);
         ow.timer -= dt;
         if (ow.timer <= 0) {
-          ow.timer = Math.max(0.14, def.baseCooldown * atkMult);
-          const dmg = (def.baseDamage + (ow.level - 1) * 7) * this.getDamageMult();
+          ow.timer = Math.max(0.11, def.baseCooldown * atkMult * (evolved ? 0.78 : 1));
+          const dmg = (def.baseDamage + (ow.level - 1) * 7) * this.getDamageMult() * (evolved ? 1.55 : 1) * lbMult;
           for (let i = 0; i < count; i++) {
-            const ang = ow.phase + (i / count) * Math.PI * 2;
+            const ang = ow.phase * (evolved ? 1.45 : 1) + (i / count) * Math.PI * 2;
             const ix = p.x + Math.cos(ang) * orbitRad;
             const iy = p.y + Math.sin(ang) * orbitRad;
             for (const e of this.enemies) {
-              if (Math.hypot(e.x - ix, e.y - iy) < 22 * this.getAreaMult() + e.radius) {
-                this.damageEnemy(e, dmg, Math.cos(ang), Math.sin(ang), def.knockback * this.getKnockbackMult(), false);
+              if (Math.hypot(e.x - ix, e.y - iy) < (evolved ? 28 : 22) * this.getAreaMult() + e.radius) {
+                this.damageEnemy(e, dmg, Math.cos(ang), Math.sin(ang), def.knockback * this.getKnockbackMult(), evolved, 'compass_orbit');
               }
             }
             for (const b of this.bosses) {
-              if (Math.hypot(b.x - ix, b.y - iy) < 24 * this.getAreaMult() + b.radius) {
-                this.damageBoss(b, dmg, false);
+              if (Math.hypot(b.x - ix, b.y - iy) < (evolved ? 30 : 24) * this.getAreaMult() + b.radius) {
+                this.damageBoss(b, dmg, evolved, 'compass_orbit');
+              }
+            }
+            for (const pil of this.pillars) {
+              if (pil.state === 'standing' && Math.hypot(pil.x - ix, pil.y - iy) < 22 * this.getAreaMult() + pil.radius) {
+                this.damagePillar(pil, dmg, ix, iy);
               }
             }
           }
@@ -1926,17 +2266,29 @@ export class GameEngine {
 
   private getNearestTargets(count: number, maxRange: number): Array<{ x: number; y: number }> {
     const p = this.player;
+    return this.getNearestTargetsFrom(p.x, p.y, count, maxRange, true);
+  }
+
+  private getNearestTargetsFrom(
+    ox: number,
+    oy: number,
+    count: number,
+    maxRange: number,
+    fallbackFacing = false
+  ): Array<{ x: number; y: number }> {
+    const p = this.player;
     const list: Array<{ x: number; y: number; d: number }> = [];
     for (const b of this.bosses) {
-      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      const d = Math.hypot(b.x - ox, b.y - oy);
       if (d <= maxRange * 1.4) list.push({ x: b.x, y: b.y, d: d * 0.7 });
     }
     for (const e of this.enemies) {
-      const d = Math.hypot(e.x - p.x, e.y - p.y);
+      const d = Math.hypot(e.x - ox, e.y - oy);
       if (d <= maxRange) list.push({ x: e.x, y: e.y, d });
     }
     list.sort((a, b) => a.d - b.d);
     if (list.length === 0) {
+      if (!fallbackFacing) return [];
       const out: Array<{ x: number; y: number }> = [];
       for (let i = 0; i < count; i++) {
         out.push({ x: p.x + p.facingX * 160, y: p.y + p.facingY * 160 });
@@ -1965,11 +2317,11 @@ export class GameEngine {
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - p.x, e.y - p.y);
       if (d <= rad + e.radius) {
-        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult() * (evolved ? 1.55 : 1), evolved);
+        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult() * (evolved ? 1.55 : 1), evolved, 'headphones_bass');
       }
     }
     for (const b of this.bosses) {
-      if (Math.hypot(b.x - p.x, b.y - p.y) <= rad + b.radius) this.damageBoss(b, dmg, evolved);
+      if (Math.hypot(b.x - p.x, b.y - p.y) <= rad + b.radius) this.damageBoss(b, dmg, evolved, 'headphones_bass');
     }
   }
 
@@ -2013,103 +2365,124 @@ export class GameEngine {
 
   private fireLotusLure(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'lotus_lure');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.lotus_lure;
-    const tgt = this.getNearestTargets(1, def.baseRange)[0]!;
-    const ang = Math.atan2(tgt.y - p.y, tgt.x - p.x);
+    const count = evolved ? 2 : 1;
+    const tgts = this.getNearestTargets(count, def.baseRange);
     this.callbacks.onSound?.('snap');
-    this.projectiles.push({
-      uid: this.uidSeq++,
-      weaponId: 'lotus_lure',
-      x: p.x,
-      y: p.y,
-      z: p.z + 16,
-      vx: Math.cos(ang) * 210,
-      vy: Math.sin(ang) * 210,
-      vz: 0,
-      radius: 22 * this.getAreaMult(),
-      damage: (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult(),
-      life: 2.3,
-      maxLife: 2.3,
-      pierce: 18 + lvl * 4,
-      wrapsLeft: this.getTomeLevel('modulo'),
-      maxWraps: this.getTomeLevel('modulo'),
-      knockback: def.knockback,
-      color: def.color,
-      accent: def.accent,
-      cutout: def.cutout,
-      pullVortex: true,
-      hitIds: new Set(),
-      rot: 0,
-      rotSpeed: 3,
-    });
+    for (let i = 0; i < count; i++) {
+      const ang = Math.atan2(tgts[i]!.y - p.y, tgts[i]!.x - p.x) + (count > 1 ? (i === 0 ? -0.25 : 0.25) : 0);
+      this.projectiles.push({
+        uid: this.uidSeq++,
+        weaponId: 'lotus_lure',
+        x: p.x,
+        y: p.y,
+        z: p.z + 16,
+        vx: Math.cos(ang) * (evolved ? 235 : 210),
+        vy: Math.sin(ang) * (evolved ? 235 : 210),
+        vz: 0,
+        radius: (evolved ? 30 : 22) * this.getAreaMult(),
+        damage: (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult() * (evolved ? 1.55 : 1) * lbMult,
+        life: evolved ? 2.8 : 2.3,
+        maxLife: evolved ? 2.8 : 2.3,
+        pierce: (evolved ? 28 : 18) + lvl * 4,
+        wrapsLeft: this.getTomeLevel('modulo') + (this.hasArcana('proof_by_vibes') ? 2 : 0),
+        maxWraps: this.getTomeLevel('modulo') + (this.hasArcana('proof_by_vibes') ? 2 : 0),
+        knockback: def.knockback,
+        color: evolved ? '#ec4899' : def.color,
+        accent: evolved ? '#fbcfe8' : def.accent,
+        cutout: def.cutout,
+        pullVortex: true,
+        hitIds: new Set(),
+        rot: 0,
+        rotSpeed: evolved ? 5 : 3,
+        homing: ow?.unionId === 'rescue_bouquet' ? 4.2 : 0,
+        evolved,
+      });
+    }
   }
 
   private fireLaadlaStick(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'laadla_stick');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.laadla_stick;
+    const count = evolved ? 3 : 1;
     const tgt = this.getNearestTargets(1, def.baseRange)[0]!;
-    const ang = Math.atan2(tgt.y - p.y, tgt.x - p.x);
+    const baseAng = Math.atan2(tgt.y - p.y, tgt.x - p.x);
     this.callbacks.onSound?.('plop');
-    this.addFloat(p.x, p.y, 44, this.rng.chance(0.4) ? 'MEOW!' : 'GHOP!', '#b45309', 13, false);
-    this.projectiles.push({
-      uid: this.uidSeq++,
-      weaponId: 'laadla_stick',
-      x: p.x,
-      y: p.y,
-      z: p.z + 16,
-      vx: Math.cos(ang) * 350,
-      vy: Math.sin(ang) * 350,
-      vz: 0,
-      radius: 17 * this.getAreaMult(),
-      damage: (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult(),
-      life: 0.9,
-      maxLife: 0.9,
-      pierce: 3 + lvl,
-      wrapsLeft: this.getTomeLevel('modulo'),
-      maxWraps: this.getTomeLevel('modulo'),
-      knockback: def.knockback * this.getKnockbackMult(),
-      color: def.color,
-      accent: def.accent,
-      label: 'GHOP',
-      latch: true,
-      hitIds: new Set(),
-      rot: ang,
-      rotSpeed: 10,
-    });
+    this.addFloat(p.x, p.y, 44, this.rng.chance(0.4) ? 'MEOW!' : 'GHOP!', '#b45309', 13, evolved);
+    for (let i = 0; i < count; i++) {
+      const ang = baseAng + (count > 1 ? (i - 1) * 0.22 : 0);
+      this.projectiles.push({
+        uid: this.uidSeq++,
+        weaponId: 'laadla_stick',
+        x: p.x,
+        y: p.y,
+        z: p.z + 16,
+        vx: Math.cos(ang) * (evolved ? 410 : 350),
+        vy: Math.sin(ang) * (evolved ? 410 : 350),
+        vz: 0,
+        radius: (evolved ? 21 : 17) * this.getAreaMult(),
+        damage: (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult() * (evolved ? 1.55 : 1) * lbMult,
+        life: evolved ? 1.15 : 0.9,
+        maxLife: evolved ? 1.15 : 0.9,
+        pierce: (evolved ? 8 : 3) + lvl,
+        wrapsLeft: this.getTomeLevel('modulo'),
+        maxWraps: this.getTomeLevel('modulo'),
+        knockback: def.knockback * this.getKnockbackMult() * (evolved ? 1.35 : 1),
+        color: evolved ? '#b45309' : def.color,
+        accent: evolved ? '#fde68a' : def.accent,
+        label: ow?.unionId === 'meow_missile' ? '🚀' : 'GHOP',
+        aoeRadius: ow?.unionId === 'meow_missile' ? 110 * this.getAreaMult() : undefined,
+        latch: true,
+        hitIds: new Set(),
+        rot: ang,
+        rotSpeed: 10,
+        evolved,
+      });
+    }
   }
 
   private fireSupermanRocket(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'superman_rocket');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.superman_rocket;
-    const count = 1 + Math.floor(lvl / 3);
+    const count = (evolved ? 3 : 1) + Math.floor(lvl / 3);
     const tgts = this.getNearestTargets(count, def.baseRange);
     this.callbacks.onSound?.('bonk_heavy');
     for (let i = 0; i < count; i++) {
-      const ang = Math.atan2(tgts[i]!.y - p.y, tgts[i]!.x - p.x);
+      const ang = Math.atan2(tgts[i]!.y - p.y, tgts[i]!.x - p.x) + (count > 1 ? (i - (count - 1) / 2) * 0.16 : 0);
       this.projectiles.push({
         uid: this.uidSeq++,
         weaponId: 'superman_rocket',
         x: p.x,
         y: p.y,
         z: p.z + 20,
-        vx: Math.cos(ang) * 440,
-        vy: Math.sin(ang) * 440,
+        vx: Math.cos(ang) * (evolved ? 490 : 440),
+        vy: Math.sin(ang) * (evolved ? 490 : 440),
         vz: 0,
-        radius: 20 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 16) * this.getDamageMult(),
-        life: 1.6,
-        maxLife: 1.6,
-        pierce: 2,
+        radius: (evolved ? 25 : 20) * this.getAreaMult(),
+        damage: (def.baseDamage + (lvl - 1) * 16) * this.getDamageMult() * (evolved ? 1.5 : 1) * lbMult,
+        life: 1.65,
+        maxLife: 1.65,
+        pierce: evolved ? 4 : 2,
         wrapsLeft: this.getTomeLevel('modulo'),
         maxWraps: this.getTomeLevel('modulo'),
         knockback: def.knockback * this.getKnockbackMult(),
         color: '#ef4444',
-        accent: '#ffffff',
+        accent: evolved ? '#fde047' : '#ffffff',
         label: '🚀',
-        aoeRadius: 96 * this.getAreaMult(),
+        aoeRadius: (evolved ? 155 : 96) * this.getAreaMult(),
         hitIds: new Set(),
         rot: ang,
         rotSpeed: 0,
+        evolved,
       });
     }
   }
@@ -2183,8 +2556,8 @@ export class GameEngine {
       }
       if (bestE) {
         visited.add(bestE.uid);
-        this.addArc(curX, curY, bestE.x, bestE.y, evolved ? '#06b6d4' : p.hasHoldMyHand ? '#fb7185' : '#22d3ee', evolved ? 3.8 : p.hasHoldMyHand ? 3.4 : 2.8);
-        this.damageEnemy(bestE, dmg, (bestE.x - curX) / (bestD || 1), (bestE.y - curY) / (bestD || 1), def.knockback * this.getKnockbackMult(), evolved);
+        this.addArc(curX, curY, bestE.x, bestE.y, evolved ? '#06b6d4' : p.hasHoldMyHand ? '#fb7185' : '#22d3ee', evolved ? 3.8 : p.hasHoldMyHand ? 3.4 : 2.8, Math.max(p.z, bestE.z) + 14);
+        this.damageEnemy(bestE, dmg, (bestE.x - curX) / (bestD || 1), (bestE.y - curY) / (bestD || 1), def.knockback * this.getKnockbackMult(), evolved, 'static_arc');
         curX = bestE.x;
         curY = bestE.y;
         struckAny = true;
@@ -2192,8 +2565,8 @@ export class GameEngine {
         const b = this.bosses.find((bo) => !visited.has(bo.uid) && Math.hypot(bo.x - curX, bo.y - curY) < range * 1.2);
         if (b) {
           visited.add(b.uid);
-          this.addArc(curX, curY, b.x, b.y, evolved ? '#f472b6' : p.hasHoldMyHand ? '#fb7185' : '#67e8f9', evolved ? 6 : 4.5);
-          this.damageBoss(b, dmg, evolved);
+          this.addArc(curX, curY, b.x, b.y, evolved ? '#f472b6' : p.hasHoldMyHand ? '#fb7185' : '#67e8f9', evolved ? 6 : 4.5, Math.max(p.z, b.z) + 18);
+          this.damageBoss(b, dmg, evolved, 'static_arc');
           curX = b.x;
           curY = b.y;
           struckAny = true;
@@ -2291,112 +2664,117 @@ export class GameEngine {
 
   private fireAutoHorn(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'auto_horn');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.auto_horn;
-    const rad = def.baseRange * this.getAreaMult() + lvl * 12;
-    const dmg = (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult();
+    const rad = (def.baseRange * this.getAreaMult() + lvl * 12) * (evolved ? 1.4 : 1);
+    const dmg = (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult() * (evolved ? 1.55 : 1) * lbMult;
     this.callbacks.onSound?.('horn');
-    this.shake = Math.max(this.shake, 4.5);
-    this.addParticle({
-      x: p.x,
-      y: p.y,
-      z: 10,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      size: rad,
-      color: '#facc15',
-      life: 0.25,
-      maxLife: 0.25,
-      shape: 'ring',
-      rot: 0,
-      rotSpeed: 0,
-    });
-    this.addFloat(p.x, p.y, 44, 'PEEP!', '#15803d', 16, true);
+    this.shake = Math.max(this.shake, evolved ? 8 : 4.5);
+    this.addParticle({ x: p.x, y: p.y, z: p.groundZ + 10, vx: 0, vy: 0, vz: 0, size: rad, color: '#facc15', life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
+    if (evolved) {
+      this.addParticle({ x: p.x, y: p.y, z: p.groundZ + 12, vx: 0, vy: 0, vz: 0, size: rad * 0.72, color: '#16a34a', life: 0.3, maxLife: 0.3, shape: 'ring', rot: 0, rotSpeed: 0 });
+    }
+    this.addFloat(p.x, p.y, 44, evolved ? 'PEEP!!' : 'PEEP!', '#15803d', evolved ? 20 : 16, true);
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - p.x, e.y - p.y);
       if (d <= rad + e.radius) {
-        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult(), false);
-        e.stunTimer = Math.max(e.stunTimer, 0.35);
+        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult() * (evolved ? 1.35 : 1), evolved, 'auto_horn');
+        e.stunTimer = Math.max(e.stunTimer, evolved ? 0.7 : 0.35);
       }
     }
     for (const b of this.bosses) {
       if (Math.hypot(b.x - p.x, b.y - p.y) <= rad + b.radius) {
-        this.damageBoss(b, dmg, false);
+        this.damageBoss(b, dmg, evolved, 'auto_horn');
       }
     }
   }
 
   private fireChalkBarrage(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'chalk_barrage');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.chalk_barrage;
-    const count = 1 + Math.floor(lvl / 2);
+    const count = (evolved ? 4 : 1) + Math.floor(lvl / 2);
     const targets = this.getNearestTargets(count, def.baseRange * this.getAreaMult());
     for (let i = 0; i < count; i++) {
       const t = targets[i]!;
       const flight = 0.65;
+      const startZ = p.z + 24;
+      const targetZ = this.getGroundHeightAt(t.x, t.y);
+      const g = 1200;
+      const vz = (targetZ - startZ + 0.5 * g * flight * flight) / flight;
       this.projectiles.push({
         uid: this.uidSeq++,
         weaponId: 'chalk_barrage',
         x: p.x,
         y: p.y,
-        z: p.z + 24,
+        z: startZ,
         vx: (t.x - p.x) / flight,
         vy: (t.y - p.y) / flight,
-        vz: 390,
-        radius: 16 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 12) * this.getDamageMult(),
+        vz,
+        radius: (evolved ? 22 : 16) * this.getAreaMult(),
+        damage: (def.baseDamage + (lvl - 1) * 12) * this.getDamageMult() * (evolved ? 1.45 : 1) * lbMult,
         life: 1.4,
         maxLife: 1.4,
         pierce: 99,
         wrapsLeft: 0,
         maxWraps: 0,
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
+        color: evolved ? '#db2777' : def.color,
         accent: def.accent,
         label: '∎',
         hitIds: new Set(),
         rot: 0,
         rotSpeed: 8,
-        arcGravity: 1200,
-        aoeRadius: 72 * this.getAreaMult() + lvl * 6,
+        arcGravity: g,
+        aoeRadius: (evolved ? 115 : 72) * this.getAreaMult() + lvl * 6,
+        evolved,
       });
     }
   }
 
   private fireSineWaveChalk(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'sine_wave_chalk');
+    const evolved = Boolean(ow?.evolved);
+    const lbMult = 1 + (ow?.limitBreak ?? 0) * 0.18;
     const def = WEAPONS.sine_wave_chalk;
     const targets = this.getNearestTargets(1, def.baseRange);
     const ang = Math.atan2(targets[0]!.y - p.y, targets[0]!.x - p.x);
-    const waves = 1 + Math.floor(lvl / 3);
+    const waves = (evolved ? 4 : 1) + Math.floor(lvl / 3);
+    const wraps = this.getTomeLevel('modulo') + (this.hasArcana('proof_by_vibes') ? 2 : 0) + (evolved ? 2 : 0);
     this.callbacks.onSound?.('zap');
     for (let i = 0; i < waves; i++) {
-      const a = ang + i * Math.PI;
+      const a = ang + (i / waves) * Math.PI * 2;
       this.projectiles.push({
         uid: this.uidSeq++,
         weaponId: 'sine_wave_chalk',
         x: p.x,
         y: p.y,
         z: p.z + 16,
-        vx: Math.cos(a) * 390,
-        vy: Math.sin(a) * 390,
+        vx: Math.cos(a) * (evolved ? 430 : 390),
+        vy: Math.sin(a) * (evolved ? 430 : 390),
         vz: 0,
-        radius: 18 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult(),
-        life: 1.15,
-        maxLife: 1.15,
-        pierce: 6 + lvl,
-        wrapsLeft: this.getTomeLevel('modulo'),
-        maxWraps: this.getTomeLevel('modulo'),
+        radius: (evolved ? 21 : 18) * this.getAreaMult(),
+        damage: (def.baseDamage + (lvl - 1) * 10) * this.getDamageMult() * (evolved ? 1.5 : 1) * lbMult,
+        life: evolved ? 2.1 : 1.15,
+        maxLife: evolved ? 2.1 : 1.15,
+        pierce: (evolved ? 14 : 6) + lvl,
+        wrapsLeft: wraps,
+        maxWraps: wraps,
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
+        color: evolved ? '#059669' : def.color,
         accent: def.accent,
         label: '∿',
         hitIds: new Set(),
         rot: a,
         rotSpeed: 0,
         waveAmp: 170 + lvl * 18,
-        waveOriginY: p.y,
+        wrapExplode: ow?.unionId === 'fourier_harmony',
+        evolved,
       });
     }
   }
@@ -2404,8 +2782,9 @@ export class GameEngine {
   // ---- PROJECTILES (with TRUE Cyclic Screen-Wrap!) ----
   private updateProjectiles(dt: number): void {
     const p = this.player;
-    const halfW = this.viewW / 2 - 8;
-    const halfH = this.viewH / 2 - 8;
+    // Normalize wrap extents on huge desktop monitors while preserving exact phone edge wraps!
+    const halfW = Math.min(520, Math.max(180, this.viewW / 2 - 8));
+    const halfH = Math.min(440, Math.max(220, this.viewH / 2 - 8));
     const kept: ProjectileEntity[] = [];
 
     for (const pr of this.projectiles) {
@@ -2418,20 +2797,26 @@ export class GameEngine {
         pr.x += pr.vx * dt;
         pr.y += pr.vy * dt;
         pr.rot += pr.rotSpeed * dt;
-        if (pr.z <= 0) {
-          // Chalk Q.E.D. crater impact!
+        const deckZ = this.getGroundHeightAt(pr.x, pr.y);
+        if (pr.z <= deckZ) {
+          // Chalk Q.E.D. crater impact right on the deck/ground!
           const rad = pr.aoeRadius ?? 72;
-          this.addParticle({ x: pr.x, y: pr.y, z: 2, vx: 0, vy: 0, vz: 0, size: rad, color: pr.color, life: 0.28, maxLife: 0.28, shape: 'ring', rot: 0, rotSpeed: 0 });
-          this.burstParticles(pr.x, pr.y, 4, '#fff7fb', 10, 'square', 160);
+          this.addParticle({ x: pr.x, y: pr.y, z: deckZ + 2, vx: 0, vy: 0, vz: 0, size: rad, color: pr.color, life: 0.28, maxLife: 0.28, shape: 'ring', rot: 0, rotSpeed: 0 });
+          this.burstParticles(pr.x, pr.y, deckZ + 4, '#fff7fb', 10, 'square', 160);
           for (const e of this.enemies) {
             const d = Math.hypot(e.x - pr.x, e.y - pr.y);
             if (d <= rad + e.radius) {
-              this.damageEnemy(e, pr.damage, (e.x - pr.x) / (d || 1), (e.y - pr.y) / (d || 1), pr.knockback, false);
+              this.damageEnemy(e, pr.damage, (e.x - pr.x) / (d || 1), (e.y - pr.y) / (d || 1), pr.knockback, false, pr.weaponId);
               e.stunTimer = Math.max(e.stunTimer, 0.35);
             }
           }
           for (const b of this.bosses) {
-            if (Math.hypot(b.x - pr.x, b.y - pr.y) <= rad + b.radius) this.damageBoss(b, pr.damage, false);
+            if (Math.hypot(b.x - pr.x, b.y - pr.y) <= rad + b.radius) this.damageBoss(b, pr.damage, false, pr.weaponId);
+          }
+          for (const pil of this.pillars) {
+            if (pil.state === 'standing' && Math.hypot(pil.x - pr.x, pil.y - pr.y) <= rad + pil.radius) {
+              this.damagePillar(pil, pr.damage, pr.x, pr.y);
+            }
           }
           continue;
         }
@@ -2440,7 +2825,7 @@ export class GameEngine {
       }
 
       if (pr.homing && pr.homing > 0 && !pr.fromEnemy) {
-        const tgt = this.getNearestTargets(1, 360)[0];
+        const tgt = this.getNearestTargetsFrom(pr.x, pr.y, 1, 380, false)[0];
         if (tgt) {
           const sp = Math.hypot(pr.vx, pr.vy) || 320;
           const desired = Math.atan2(tgt.y - pr.y, tgt.x - pr.x);
@@ -2456,7 +2841,7 @@ export class GameEngine {
 
       if (pr.waveAmp) {
         const perp = Math.atan2(pr.vy, pr.vx) + Math.PI / 2;
-        const osc = Math.cos(pr.life * 22) * pr.waveAmp;
+        const osc = Math.sin((pr.maxLife - pr.life) * 22) * pr.waveAmp;
         pr.x += (pr.vx + Math.cos(perp) * osc) * dt;
         pr.y += (pr.vy + Math.sin(perp) * osc) * dt;
       } else {
@@ -2491,10 +2876,20 @@ export class GameEngine {
           this.callbacks.onSound?.('wrap');
           this.burstParticles(pr.x, pr.y, pr.z, '#a78bfa', pr.wrapExplode ? 12 : 5, 'square', pr.wrapExplode ? 160 : 90);
           if (pr.wrapExplode) {
-            this.addParticle({ x: pr.x, y: pr.y, z: 6, vx: 0, vy: 0, vz: 0, size: 115, color: '#c084fc', life: 0.28, maxLife: 0.28, shape: 'ring', rot: 0, rotSpeed: 0 });
+            this.addParticle({ x: pr.x, y: pr.y, z: pr.z, vx: 0, vy: 0, vz: 0, size: 115, color: '#c084fc', life: 0.28, maxLife: 0.28, shape: 'ring', rot: 0, rotSpeed: 0 });
             for (const o of this.enemies) {
               if (Math.hypot(o.x - pr.x, o.y - pr.y) < 115) {
-                this.damageEnemy(o, pr.damage * 0.75, 0, 0, 140, true);
+                this.damageEnemy(o, pr.damage * 0.75, 0, 0, 140, true, pr.weaponId);
+              }
+            }
+            for (const b of this.bosses) {
+              if (Math.hypot(b.x - pr.x, b.y - pr.y) < 115 + b.radius) {
+                this.damageBoss(b, pr.damage * 0.75, true, pr.weaponId);
+              }
+            }
+            for (const pil of this.pillars) {
+              if (pil.state === 'standing' && Math.hypot(pil.x - pr.x, pil.y - pr.y) < 115 + pil.radius) {
+                this.damagePillar(pil, pr.damage * 0.75, pr.x, pr.y);
               }
             }
           }
@@ -2505,7 +2900,7 @@ export class GameEngine {
       }
 
       if (pr.fromEnemy) {
-        if (p.z < 20 && Math.hypot(pr.x - p.x, pr.y - p.y) < pr.radius + p.radius * 0.72) {
+        if (Math.abs(p.z - pr.z) < 34 && Math.hypot(pr.x - p.x, pr.y - p.y) < pr.radius + p.radius * 0.72) {
           this.damagePlayer(pr.damage);
           continue;
         }
@@ -2529,14 +2924,24 @@ export class GameEngine {
         if (Math.hypot(e.x - pr.x, e.y - pr.y) < pr.radius + e.radius) {
           pr.hitIds.add(e.uid);
           const sp = Math.hypot(pr.vx, pr.vy) || 1;
-          this.damageEnemy(e, pr.damage, pr.vx / sp, pr.vy / sp, pr.knockback, false);
+          this.damageEnemy(e, pr.damage, pr.vx / sp, pr.vy / sp, pr.knockback, false, pr.weaponId);
           if (pr.latch) e.latchedTimer = Math.max(e.latchedTimer, 0.75);
           if (pr.aoeRadius && !pr.arcGravity) {
-            this.burstParticles(pr.x, pr.y, 12, '#ef4444', 18, 'confetti', 240);
-            this.addParticle({ x: pr.x, y: pr.y, z: 6, vx: 0, vy: 0, vz: 0, size: pr.aoeRadius, color: '#ef4444', life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
+            this.burstParticles(pr.x, pr.y, pr.z, '#ef4444', 18, 'confetti', 240);
+            this.addParticle({ x: pr.x, y: pr.y, z: pr.z, vx: 0, vy: 0, vz: 0, size: pr.aoeRadius, color: '#ef4444', life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
             for (const o of this.enemies) {
               if (o.uid !== e.uid && Math.hypot(o.x - pr.x, o.y - pr.y) < pr.aoeRadius) {
-                this.damageEnemy(o, pr.damage * 0.75, 0, 0, pr.knockback * 0.6, false);
+                this.damageEnemy(o, pr.damage * 0.75, 0, 0, pr.knockback * 0.6, false, pr.weaponId);
+              }
+            }
+            for (const b of this.bosses) {
+              if (Math.hypot(b.x - pr.x, b.y - pr.y) < pr.aoeRadius + b.radius) {
+                this.damageBoss(b, pr.damage * 0.75, false, pr.weaponId);
+              }
+            }
+            for (const pil of this.pillars) {
+              if (pil.state === 'standing' && Math.hypot(pil.x - pr.x, pil.y - pr.y) < pr.aoeRadius + pil.radius) {
+                this.damagePillar(pil, pr.damage * 0.75, pr.x, pr.y);
               }
             }
           }
@@ -2567,7 +2972,7 @@ export class GameEngine {
           if (pr.hitIds.has(b.uid)) continue;
           if (Math.hypot(b.x - pr.x, b.y - pr.y) < pr.radius + b.radius) {
             pr.hitIds.add(b.uid);
-            this.damageBoss(b, pr.damage, false);
+            this.damageBoss(b, pr.damage, false, pr.weaponId);
             pr.pierce -= 1;
             if (pr.pierce <= 0) {
               alive = false;
@@ -2640,7 +3045,7 @@ export class GameEngine {
     const diff = DIFFICULTIES[this.save.difficulty ?? 'normal'];
     const timeMin = this.timeSec / 60;
     const overtimeHp = Math.pow(1.42, Math.max(0, timeMin - 0.45));
-    const hpScale = Math.pow(this.difficultyMult, 1.56) * overtimeHp * (elite ? 4.8 : 1.65) * diff.hp;
+    const hpScale = Math.pow(this.difficultyMult, 1.56) * overtimeHp * (elite ? 4.8 : 1.65) * diff.hp * (this.save.modifiers?.inverse ? 1.45 : 1);
     const speedScale = 1 + Math.min(2.2, (this.difficultyMult - 1) * 0.22 + timeMin * 0.22);
     const e: EnemyEntity = {
       uid: this.uidSeq++,
@@ -2744,8 +3149,21 @@ export class GameEngine {
     const p = this.player;
     const kept: EnemyEntity[] = [];
     const enemyById = new Map<number, EnemyEntity>();
+    const riderCounts = new Map<number, number>();
     for (const e of this.enemies) {
-      if (e.hp > 0) enemyById.set(e.uid, e);
+      if (e.hp > 0) {
+        enemyById.set(e.uid, e);
+        e.riderCount = 0;
+      }
+    }
+    for (const e of this.enemies) {
+      if (e.hp > 0 && e.stackHostUid && enemyById.has(e.stackHostUid)) {
+        riderCounts.set(e.stackHostUid, (riderCounts.get(e.stackHostUid) ?? 0) + 1);
+      }
+    }
+    for (const [uid, cnt] of riderCounts) {
+      const h = enemyById.get(uid);
+      if (h) h.riderCount = cnt;
     }
     let stackCount = this.enemies.reduce((n, e) => n + (e.stackHostUid ? 1 : 0), 0);
     let climbingCount = this.enemies.reduce((n, e) => n + (e.climbing ? 1 : 0), 0);
@@ -2799,8 +3217,18 @@ export class GameEngine {
           e.groundZ = targetZ;
           e.climbing = false;
           e.vz = 115;
-          // Nudge well onto the platform deck so climbers fan out cleanly instead of bouncing back off the rim!
-          const targetPlat = this.platforms.find((pl) => pl.height === targetZ && Math.abs(e.x - pl.x) < pl.w / 2 + 30 && Math.abs(e.y - pl.y) < pl.h / 2 + 30);
+          // Nudge well onto the closest matching platform deck so climbers fan out cleanly instead of bouncing back off the rim!
+          let targetPlat: PlatformEntity | null = null;
+          let bestDist = Infinity;
+          for (const pl of this.platforms) {
+            if (pl.height !== targetZ) continue;
+            if (!this.isPointInsidePlatform(e.x, e.y, pl, 32)) continue;
+            const dp = Math.hypot(e.x - pl.x, e.y - pl.y);
+            if (dp < bestDist) {
+              bestDist = dp;
+              targetPlat = pl;
+            }
+          }
           if (targetPlat) {
             const dxp = targetPlat.x - e.x;
             const dyp = targetPlat.y - e.y;
@@ -2950,10 +3378,17 @@ export class GameEngine {
       const nextEY = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, e.y + e.vy * dt));
 
       // Megabonk Wall-Climbing when player stands on High Ground (capped to keep fights readable!)
+      const isWallBlocking = (tx: number, ty: number): PlatformEntity | null => {
+        const hitPlat = this.getPlatformAt(tx, ty);
+        if (hitPlat && hitPlat.height > e.groundZ + 12 && hitPlat.height > e.z + 12 && this.getRampHeightAt(e.x, e.y, hitPlat) === null) {
+          return hitPlat;
+        }
+        return null;
+      };
       let blockedByWall = false;
       if (def.behavior !== 'barricade' && e.stunTimer <= 0) {
-        const hitPlat = this.getPlatformAt(nextEX, nextEY);
-        if (hitPlat && hitPlat.height > e.groundZ + 12 && hitPlat.height > e.z + 12 && this.getRampHeightAt(e.x, e.y, hitPlat) === null) {
+        const hitPlat = isWallBlocking(nextEX, nextEY);
+        if (hitPlat) {
           if (climbingCount < 6 && (p.groundZ >= hitPlat.height - 6 || p.z >= hitPlat.height - 6 || e.elite)) {
             e.climbing = true;
             e.climbTargetZ = hitPlat.height;
@@ -2962,6 +3397,12 @@ export class GameEngine {
             climbingCount += 1;
             blockedByWall = true;
           } else {
+            // Slide cleanly along X or Y instead of pinning dead against the cliff!
+            if (!isWallBlocking(nextEX, e.y)) {
+              e.x = nextEX;
+            } else if (!isWallBlocking(e.x, nextEY)) {
+              e.y = nextEY;
+            }
             blockedByWall = true;
           }
         }
@@ -2970,39 +3411,51 @@ export class GameEngine {
       if (!blockedByWall) {
         e.x = nextEX;
         e.y = nextEY;
-        const newGroundZ = this.getGroundHeightAt(e.x, e.y);
-        // Trigger dramatic Cliff Drop only when actually falling from a flat high deck down onto ground floor!
-        if (prevGroundZ >= 48 && newGroundZ <= 4 && !e.cliffFallDrop) {
-          e.cliffFallDrop = prevGroundZ - newGroundZ;
-          e.vz = Math.max(e.vz, 120);
-          e.fallSpin = (e.vx >= 0 ? 1 : -1) * 8.5;
-          this.toppleStackFrom(e.uid);
-        }
-        e.groundZ = newGroundZ;
-        if (e.vz <= 0 && e.z > e.groundZ && e.z - e.groundZ <= 12 && !e.cliffFallDrop) {
-          e.z = e.groundZ;
-        }
+      }
+      const newGroundZ = this.getGroundHeightAt(e.x, e.y);
+      // Trigger dramatic Cliff Drop across ANY multi-story drop (3F->2F, 2F->1F, 1F->0)!
+      if (prevGroundZ - newGroundZ >= 40 && !e.cliffFallDrop) {
+        e.cliffFallDrop = prevGroundZ - newGroundZ;
+        e.vz = Math.max(e.vz, 120);
+        e.fallSpin = (e.vx >= 0 ? 1 : -1) * 8.5;
+        this.toppleStackFrom(e.uid);
+      }
+      e.groundZ = newGroundZ;
+      if (e.vz <= 0 && !e.cliffFallDrop) {
+        if (e.z > e.groundZ && e.z - e.groundZ <= 12) e.z = e.groundZ;
+        else if (e.z < e.groundZ && e.groundZ - e.z <= 22) e.z = e.groundZ;
       }
 
       // Contact with player (jumping OR standing on elevated terrace avoids ground enemies below!)
       if (Math.abs(p.z - e.z) < 28 && Math.hypot(p.x - e.x, p.y - e.y) < p.radius + e.radius - 4) {
+        if (e.id === 'plain_milk' && p.invulnTimer <= 0) this.milkHitsTaken += 1;
         this.damagePlayer(e.damage);
       }
 
       kept.push(e);
     }
 
-    // Soft enemy-to-enemy separation (bounded check using spatial bucketing!)
+    // Soft enemy-to-enemy separation (bounded spatial grid reused across ticks to avoid GC churn!)
     const cell = 56;
-    const grid = new Map<number, EnemyEntity[]>();
+    const grid = this.sepGrid;
+    for (const k of this.sepUsedKeys) {
+      const bucket = grid.get(k);
+      if (bucket) {
+        bucket.length = 0;
+        this.sepPool.push(bucket);
+      }
+    }
+    grid.clear();
+    this.sepUsedKeys.length = 0;
     for (const e of kept) {
       const gx = Math.floor(e.x / cell);
       const gy = Math.floor(e.y / cell);
       const key = ((gx + 512) << 11) | (gy + 512);
       let arr = grid.get(key);
       if (!arr) {
-        arr = [];
+        arr = this.sepPool.pop() ?? [];
         grid.set(key, arr);
+        this.sepUsedKeys.push(key);
       }
       arr.push(e);
     }
@@ -3021,15 +3474,16 @@ export class GameEngine {
             const minD = e.radius + o.radius - 2;
             if (distSq > 0.01 && distSq < minD * minD) {
               const dist = Math.sqrt(distSq);
-              // Funny Megabonk crowd-stacking: swarms climb onto each other's shoulders (max 3 tall)!
+              // Funny Megabonk crowd-stacking: swarms climb onto each other's shoulders (1 rider/host, max 3 tall)!
               if (
                 stackCount < 18 &&
                 kept.length >= 6 &&
                 dist < minD * 0.72 &&
                 !e.climbing &&
                 !o.climbing &&
-                !e.stackHostUid &&
                 !o.stackHostUid &&
+                (riderCounts.get(e.uid) ?? 0) === 0 &&
+                (riderCounts.get(o.uid) ?? 0) === 0 &&
                 ENEMIES[e.id].behavior !== 'barricade' &&
                 ENEMIES[o.id].behavior !== 'barricade' &&
                 (e.stackLevel ?? 0) < 2 &&
@@ -3038,6 +3492,8 @@ export class GameEngine {
               ) {
                 o.stackHostUid = e.uid;
                 o.stackLevel = (e.stackLevel ?? 0) + 1;
+                riderCounts.set(e.uid, 1);
+                e.riderCount = 1;
                 stackCount += 1;
                 continue;
               }
@@ -3045,10 +3501,20 @@ export class GameEngine {
               const push = (minD - dist) * 0.35;
               const nx = dx / dist;
               const ny = dy / dist;
-              e.x -= nx * push;
-              e.y -= ny * push;
-              o.x += nx * push;
-              o.y += ny * push;
+              const exN = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, e.x - nx * push));
+              const eyN = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, e.y - ny * push));
+              const oxN = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, o.x + nx * push));
+              const oyN = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, o.y + ny * push));
+              const ep = this.getPlatformAt(exN, eyN);
+              if (!ep || ep.height <= e.z + 12) {
+                e.x = exN;
+                e.y = eyN;
+              }
+              const op = this.getPlatformAt(oxN, oyN);
+              if (!op || op.height <= o.z + 12) {
+                o.x = oxN;
+                o.y = oyN;
+              }
             }
           }
         }
@@ -3068,13 +3534,29 @@ export class GameEngine {
       b.attackTimer -= dt;
       b.summonTimer -= dt;
 
-      if (b.id === 'midnight_clock') {
-        b.clockSecLeft = Math.max(0, b.clockSecLeft - dt);
-      }
-
       const dx = p.x - b.x;
       const dy = p.y - b.y;
       const d = Math.hypot(dx, dy) || 1;
+
+      if (b.id === 'midnight_clock') {
+        b.clockSecLeft = Math.max(0, b.clockSecLeft - dt);
+        if (b.clockSecLeft <= 0) {
+          b.clockSecLeft = 45;
+          b.attackTimer = 0.05;
+          b.dashTimer = 0.65;
+          b.dashDirX = dx / d;
+          b.dashDirY = dy / d;
+          this.cursedLevel += 1;
+          this.shake = Math.max(this.shake, 14);
+          this.screenFlash = 0.5;
+          this.screenFlashColor = '#fef08a';
+          this.callbacks.onSound?.('boss');
+          this.burstParticles(b.x, b.y, b.z + 16, '#fbbf24', 28, 'confetti', 280);
+          b.speechText = 'MIDNIGHT GONG! ENRAGE!!';
+          b.speechTimer = 3.2;
+          this.pushToast('MIDNIGHT 00:00! Clock Enraged (+15% Swarm)! 🕛', '#f59e0b', '🕛');
+        }
+      }
 
       const bossSpeedMult = 1 + Math.min(1.15, (this.timeSec / 60) * 0.22);
       if (b.dashTimer > 0) {
@@ -3133,7 +3615,7 @@ export class GameEngine {
               fromEnemy: true,
               x: b.x,
               y: b.y,
-              z: 18,
+              z: b.z + 16,
               vx: Math.cos(ang) * 185,
               vy: Math.sin(ang) * 185,
               vz: 0,
@@ -3171,6 +3653,7 @@ export class GameEngine {
             kind: 'circle',
             x: p.x,
             y: p.y,
+            z: p.groundZ,
             radius: 78,
             timer: 1.0,
             duration: 1.0,
@@ -3202,8 +3685,9 @@ export class GameEngine {
       tz.timer -= dt;
       if (tz.timer <= 0) {
         if (tz.kind === 'circle') {
-          this.addParticle({ x: tz.x, y: tz.y, z: 3, vx: 0, vy: 0, vz: 0, size: tz.radius, color: tz.color, life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
-          if (p.z < 20 && Math.hypot(p.x - tz.x, p.y - tz.y) < tz.radius + p.radius * 0.6) {
+          const tzZ = tz.z ?? 0;
+          this.addParticle({ x: tz.x, y: tz.y, z: tzZ + 3, vx: 0, vy: 0, vz: 0, size: tz.radius, color: tz.color, life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
+          if (Math.abs(p.z - tzZ) < 34 && Math.hypot(p.x - tz.x, p.y - tz.y) < tz.radius + p.radius * 0.6) {
             this.damagePlayer(tz.damage);
           }
         }
@@ -3215,7 +3699,15 @@ export class GameEngine {
   }
 
   // ---- DAMAGE & DEATH ----
-  damageEnemy(e: EnemyEntity, rawDmg: number, dirX: number, dirY: number, knockback: number, isForcedCrit: boolean): void {
+  damageEnemy(
+    e: EnemyEntity,
+    rawDmg: number,
+    dirX: number,
+    dirY: number,
+    knockback: number,
+    isForcedCrit: boolean,
+    sourceWeapon?: WeaponId
+  ): void {
     if (e.hp <= 0) return;
     const def = ENEMIES[e.id];
     const isCrit = isForcedCrit || this.rng.chance(this.getCritChance());
@@ -3228,6 +3720,7 @@ export class GameEngine {
     e.hp -= finalDmg;
     e.flash = 0.1;
     this.damageDone += finalDmg;
+    if (sourceWeapon) this.damageByWeapon[sourceWeapon] = (this.damageByWeapon[sourceWeapon] ?? 0) + finalDmg;
 
     // Adaptive knockback resistance so late-game builds can't permastun enemies off-screen!
     const baseKb = e.elite ? 0.42 : def.behavior === 'tank' ? 0.25 : 1;
@@ -3266,6 +3759,19 @@ export class GameEngine {
     this.combo += 1;
     this.comboTimer = 3.2;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
+    if (this.combo >= 100 && this.feverTier < 3) {
+      this.feverTier = 3;
+      this.callbacks.onSound?.('jackpot');
+      this.pushToast('100× MOD-365 FEVER!! 2× Coins + Sparkles! 🔥', '#f59e0b', '🔥');
+      this.burstParticles(p.x, p.y, p.z + 20, '#fbbf24', 22, 'confetti', 260);
+    } else if (this.combo >= 50 && this.feverTier < 2) {
+      this.feverTier = 2;
+      this.callbacks.onSound?.('levelup');
+      this.pushToast('50× FEVER! 2× Coin Drops! ✨', '#eab308', '✨');
+    } else if (this.combo >= 25 && this.feverTier < 1) {
+      this.feverTier = 1;
+      this.pushToast('25× COMBO! 1.5× Coins! 💛', '#f472b6', '💛');
+    }
     if (this.getRelicStacks('mikasa_scarf') > 0) p.killSpeedTimer = 1.1;
 
     // Juicy expanding pop-ring + flying shards on every enemy kill!
@@ -3313,6 +3819,7 @@ export class GameEngine {
         kind: 'circle',
         x: e.x,
         y: e.y,
+        z: e.groundZ,
         radius: 52,
         timer: 0.72,
         duration: 0.72,
@@ -3331,7 +3838,8 @@ export class GameEngine {
     }
   }
 
-  damageBoss(b: BossEntity, rawDmg: number, isForcedCrit: boolean): void {
+  damageBoss(b: BossEntity, rawDmg: number, isForcedCrit: boolean, sourceWeapon?: WeaponId): void {
+    if (b.hp <= 0) return;
     const isCrit = isForcedCrit || this.rng.chance(this.getCritChance());
     const highMult = this.getHighGroundMult(b.z);
     let dmg = rawDmg * highMult * (isCrit ? this.getCritMult() : 1);
@@ -3341,6 +3849,7 @@ export class GameEngine {
     b.hp -= finalDmg;
     b.flash = 0.08;
     this.damageDone += finalDmg;
+    if (sourceWeapon) this.damageByWeapon[sourceWeapon] = (this.damageByWeapon[sourceWeapon] ?? 0) + finalDmg;
 
     this.addFloat(
       b.x + this.rng.range(-20, 20),
@@ -3379,16 +3888,32 @@ export class GameEngine {
     if (cocoa > 0) this.player.hp = Math.min(this.player.maxHp, this.player.hp + 25 * cocoa);
 
     this.loopNumber += 1;
+    this.checkChallenges(false);
+    // Optional Boss Portal lets you leap straight to the next Pune map keeping your entire build!
+    if (b.id !== 'midnight_clock' && !this.shrines.some((s) => s.kind === 'boss_portal')) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      this.spawnShrineAt('boss_portal', this.player.x + Math.cos(ang) * 165, this.player.y + Math.sin(ang) * 165);
+    }
     if (b.id === 'dev') {
-      this.pushToast('DEV MUTED!! Victory peace restored!', '#e11d48', '🔇');
+      this.pushToast('DEV MUTED!! Boss Portal opened! ↗', '#e11d48', '🔇');
     } else if (b.id === 'viral') {
       this.pushToast('VIRAL TIRED OUT!! Cardio wins! 💪', '#0284c7', '🏋');
     } else if (b.id === 'lantern_baron') {
       this.pushToast('COURTYARD SAVED!! Golden lights glow!', '#d97706', '🏮');
     } else if (b.id === 'midnight_clock' && !this.victoryTriggered) {
       this.victoryTriggered = true;
+      this.checkChallenges(true);
       this.pushToast('MOD 365 WRAPPED! Happy Dec 31st!!', '#f59e0b', '🎆');
-      this.callbacks.onRunEnd?.(this.buildSummary(true));
+      const winSummary = this.buildSummary(true);
+      this.runBankedBaseline = {
+        coinsEarned: winSummary.coinsEarned,
+        kills: winSummary.kills,
+        bonks: winSummary.bonksCount,
+        wraps: winSummary.wrapsCount,
+        bossesKilledLen: this.bossesKilled.length,
+        damageDone: winSummary.damageDone,
+      };
+      this.callbacks.onRunEnd?.(winSummary);
       this.setMode('victory');
       return;
     } else {
@@ -3398,11 +3923,12 @@ export class GameEngine {
 
   damagePlayer(rawDmg: number): void {
     const p = this.player;
-    if (p.invulnTimer > 0 || this.mode !== 'playing') return;
-    // Cap damage reduction at 55% max so stacking gloves + mandalas never makes you immune
+    if (rawDmg <= 0 || p.invulnTimer > 0 || this.mode !== 'playing') return;
+    // Cap damage reduction at 55% max so stacking gloves + mandalas + glare never makes you immune
     const rawReduce =
       Math.pow(0.85, this.getRelicStacks('cold_hands_glove')) *
-      Math.pow(0.88, this.getRelicStacks('mandala_blessing'));
+      Math.pow(0.88, this.getRelicStacks('mandala_blessing')) *
+      Math.pow(0.92, this.getRelicStacks('strict_teacher_glare'));
     const reduce = Math.max(0.45, rawReduce);
     const dmg = Math.max(1, Math.round(rawDmg * reduce));
     p.hp -= dmg;
@@ -3419,20 +3945,24 @@ export class GameEngine {
         p.hp = p.maxHp;
         p.invulnTimer = 2.0;
         p.intMaxFlash = 1.6;
+        this.intMaxUsedThisRun = true;
         this.save.intMaxTriggered = true;
+        this.callbacks.onPersist?.();
         this.screenFlash = 0.75;
         this.screenFlashColor = '#e9d5ff';
         this.shake = 16;
         this.callbacks.onSound?.('synergy');
         this.pushToast('INT_MAX WRAP! HP overflowed to 100%! ℤ', '#7c3aed', '🔑');
         for (const e of this.enemies) {
-          if (Math.hypot(e.x - p.x, e.y - p.y) < 380) {
-            this.damageEnemy(e, 140 * this.getDamageMult(), (e.x - p.x) / 100, (e.y - p.y) / 100, 520, true);
+          const dd = Math.hypot(e.x - p.x, e.y - p.y);
+          if (dd < 380) {
+            this.damageEnemy(e, 140 * this.getDamageMult(), (e.x - p.x) / (dd || 1), (e.y - p.y) / (dd || 1), 520, true);
           }
         }
         return;
       }
       p.hp = 0;
+      this.checkChallenges(false);
       this.callbacks.onRunEnd?.(this.buildSummary(false));
       this.setMode('gameover');
     }
@@ -3449,21 +3979,25 @@ export class GameEngine {
     }
 
     if (kind === 'xp' || kind === 'coin') {
+      const feverCoinMult = kind === 'coin' ? (this.feverTier >= 2 ? 1.5 : this.feverTier === 1 ? 1.25 : 1) : 1;
+      const finalVal = Math.max(1, Math.round(value * feverCoinMult));
       for (const existing of this.pickups) {
         if (existing.kind === kind && !existing.magnetized && Math.hypot(existing.x - x, existing.y - y) < 42) {
-          existing.value += value;
+          existing.value += finalVal;
           if (kind === 'xp' && existing.value >= 25) existing.color = '#a855f7';
           return;
         }
       }
       if (this.pickups.length >= MAX_GROUND_PICKUPS) {
-        const same = this.pickups.find((p) => p.kind === kind && !p.magnetized);
+        const same = this.pickups.find((p) => p.kind === kind);
         if (same) {
-          same.value += value;
+          same.value += finalVal;
           if (kind === 'xp' && same.value >= 25) same.color = '#a855f7';
           return;
         }
+        return;
       }
+      value = finalVal;
     }
 
     this.pickups.push({
@@ -3516,16 +4050,17 @@ export class GameEngine {
           );
           p.xp += xpGain;
           this.callbacks.onSound?.('xp', Math.min(20, this.combo));
-          if (p.xp >= p.xpNeed) {
+          while (p.xp >= p.xpNeed) {
             p.xp -= p.xpNeed;
             p.level += 1;
             p.xpNeed = Math.round(p.xpNeed * 1.24 + 10);
             if (p.level === 31 && !this.level31Celebrated) {
               this.level31Celebrated = true;
               this.save.hitLevel31 = true;
+              this.callbacks.onPersist?.();
               this.triggerConfettiNova('LEVEL 31 · DEC 31 BONUS!! 🎉');
             }
-            this.openLevelUpModal();
+            this.enqueueLevelUp();
           }
         } else if (pk.kind === 'coin') {
           const amt = Math.round(pk.value * (1 + this.getRelicStacks('stickered_phone') * 0.2));
@@ -3535,7 +4070,7 @@ export class GameEngine {
           p.hp = Math.min(p.maxHp, p.hp + pk.value);
           this.addFloat(p.x, p.y, 34, `+${pk.value}`, '#fb7185', 14, true);
         } else if (pk.kind === 'chest') {
-          this.openChest(pk.value >= 1);
+          this.enqueueChest(pk.value >= 1);
         }
         continue;
       }
@@ -3589,6 +4124,22 @@ export class GameEngine {
     return { kind: 'single', picksAllowed: 1, picksRemaining: 1, reels: [shuffled[0]!, shuffled[1]!, shuffled[2]!], settled: false };
   }
 
+  private enqueueLevelUp(): void {
+    if (this.mode === 'playing') {
+      this.openLevelUpModal();
+    } else {
+      this.queuedLevelUps += 1;
+    }
+  }
+
+  private enqueueChest(isBossChest: boolean): void {
+    if (this.mode === 'playing') {
+      this.openChest(isBossChest);
+    } else {
+      this.queuedChests.push(isBossChest);
+    }
+  }
+
   openLevelUpModal(): void {
     this.currentChoices = this.generateUpgradeChoices(3, this.pendingUpgradeRarityBoost);
     this.pickedChoiceIndices = [];
@@ -3607,6 +4158,63 @@ export class GameEngine {
     return true;
   }
 
+  skipLevelUp(): void {
+    const p = this.player;
+    const bonusXp = Math.max(8, Math.round(p.xpNeed * 0.25));
+    p.xp += bonusXp;
+    this.callbacks.onSound?.('xp', 12);
+    this.pushToast(`Left on Read! +${bonusXp} XP saved`, '#8b5cf6', '⏭');
+    this.levelUpRoll = null;
+    this.pickedChoiceIndices = [];
+    this.setMode('playing');
+  }
+
+  banishChoice(idx: number): boolean {
+    const p = this.player;
+    const c = this.currentChoices[idx];
+    if (!c || p.banishes <= 0 || c.kind === 'evolution' || c.kind === 'heal') return false;
+    if (this.pickedChoiceIndices.includes(idx)) return false;
+    p.banishes -= 1;
+    this.banishedKeys.add(`${c.kind}:${c.id}`);
+    if (this.lockedChoice && this.lockedChoice.kind === c.kind && this.lockedChoice.id === c.id) {
+      this.lockedChoice = null;
+    }
+    this.callbacks.onSound?.('clack');
+    this.pushToast(`Sent ${c.name} to Backbench!`, '#64748b', '🚫');
+    const replacements = this.generateUpgradeChoices(3, 0.1).filter(
+      (cand) => !this.currentChoices.some((ex, i) => i !== idx && ex.kind === cand.kind && ex.id === cand.id)
+    );
+    if (replacements[0]) {
+      this.currentChoices[idx] = replacements[0];
+    } else {
+      this.currentChoices[idx] = {
+        kind: 'heal',
+        id: 'hot_choc_refill',
+        name: 'Emergency Hot Chocolate',
+        subtitle: 'Maskawala & Co',
+        icon: '🍫',
+        rarity: 'common',
+        color: '#7c2d12',
+        effectLine: 'Heal 45% HP & +15 Coins',
+      };
+    }
+    return true;
+  }
+
+  lockChoice(idx: number): boolean {
+    const p = this.player;
+    const c = this.currentChoices[idx];
+    if (!c || p.locks <= 0 || c.kind === 'heal') return false;
+    if (this.lockedChoice && this.lockedChoice.kind === c.kind && this.lockedChoice.id === c.id) {
+      return false;
+    }
+    p.locks -= 1;
+    this.lockedChoice = { ...c };
+    this.callbacks.onSound?.('snap');
+    this.pushToast(`Clipped ${c.name} for next roll!`, '#d97706', '🌼');
+    return true;
+  }
+
   generateUpgradeChoices(count: number, rarityBoost = 0): UpgradeChoice[] {
     const p = this.player;
     const pool: UpgradeChoice[] = [];
@@ -3615,6 +4223,11 @@ export class GameEngine {
     // Check any ready Weapon Evolutions first (guaranteed custom frame slot!)
     const picked: UpgradeChoice[] = [];
     const usedKeys = new Set<string>();
+    if (this.lockedChoice && !this.banishedKeys.has(`${this.lockedChoice.kind}:${this.lockedChoice.id}`)) {
+      picked.push(this.lockedChoice);
+      usedKeys.add(`${this.lockedChoice.kind}:${this.lockedChoice.id}`);
+      this.lockedChoice = null;
+    }
     const readyEvos = this.getReadyEvolutions();
     for (const evo of readyEvos) {
       if (picked.length >= count) break;
@@ -3637,9 +4250,50 @@ export class GameEngine {
       usedKeys.add(`weapon:${evo.weaponId}`);
     }
 
+    // Slot-freeing Weapon Unions!
+    for (const u of this.getReadyUnions()) {
+      if (picked.length >= count) break;
+      picked.push({
+        kind: 'union',
+        id: u.id,
+        unionId: u.id,
+        name: u.name,
+        subtitle: `UNION · FREES 1 SLOT`,
+        icon: u.icon,
+        cutout: u.cutout,
+        rarity: 'mythic',
+        isNew: true,
+        color: u.color,
+        effectLine: u.effectText,
+        evoHint: `Merges ${WEAPONS[u.weaponA].name} + ${WEAPONS[u.weaponB].name}`,
+      });
+      usedKeys.add(`union:${u.id}`);
+    }
+
+    // Limit Break post-max overflow scaling for evolved weapons!
+    for (const ow of p.weapons) {
+      if (!ow.evolved || ow.level < 5) continue;
+      const lbNext = (ow.limitBreak ?? 0) + 1;
+      const def = WEAPONS[ow.id];
+      const lbChoice: UpgradeChoice = {
+        kind: 'limit_break',
+        id: ow.id,
+        name: `${ow.evolvedName ?? def.name} ★+${lbNext}`,
+        subtitle: 'LIMIT BREAK',
+        icon: def.icon,
+        cutout: def.cutout,
+        rarity: 'legendary',
+        color: '#f59e0b',
+        effectLine: '+18% DMG & +1 Level (infinite!)',
+      };
+      pool.push(lbChoice);
+      weightedPool.push(lbChoice);
+    }
+
     // Weapons (max 4 active slots; once full, only offer upgrades to owned!)
     const canAddWeapon = p.weapons.length < 4;
     for (const id of WEAPON_ORDER) {
+      if (this.banishedKeys.has(`weapon:${id}`)) continue;
       const def = WEAPONS[id];
       const owned = p.weapons.find((w) => w.id === id);
       const evo = getEvolutionByWeapon(id);
@@ -3688,6 +4342,7 @@ export class GameEngine {
 
     // Tomes
     for (const id of TOME_ORDER) {
+      if (this.banishedKeys.has(`tome:${id}`)) continue;
       const def = TOMES[id];
       const lvl = this.getTomeLevel(id);
       const evo = getEvolutionByTome(id);
@@ -3714,6 +4369,7 @@ export class GameEngine {
 
     // Relics (boost rare odds cleanly!)
     for (const id of RELIC_ORDER) {
+      if (this.banishedKeys.has(`relic:${id}`)) continue;
       const def = RELICS[id];
       const stacks = this.getRelicStacks(id);
       if (stacks >= MAX_RELIC_STACKS[id]) continue;
@@ -3775,20 +4431,55 @@ export class GameEngine {
         existing.evolvedName = evo.name;
         existing.level += 1;
       }
-      if (!this.save.discoveredEvolutions.includes(evo.id)) {
+      this.evolutionsThisRun += 1;
+      if (this.callbacks.onDiscovery) {
+        this.callbacks.onDiscovery('evolution', evo.id);
+      } else if (!this.save.discoveredEvolutions.includes(evo.id)) {
         this.save.discoveredEvolutions.push(evo.id);
       }
+      this.callbacks.onPersist?.();
       this.screenFlash = 0.72;
       this.screenFlashColor = '#fef08a';
       this.shake = 14;
       this.callbacks.onSound?.('evolution');
       this.pushToast(`EVOLVED: ${evo.name}! ★`, evo.color, evo.icon, evo.cutout);
       this.burstParticles(p.x, p.y, 24, evo.color, 34, 'confetti', 310);
+    } else if (choice.kind === 'union' && choice.unionId) {
+      const u = UNIONS[choice.unionId];
+      const wA = p.weapons.find((w) => w.id === u.weaponA);
+      const wB = p.weapons.find((w) => w.id === u.weaponB);
+      if (wA && wB) {
+        wA.level = Math.max(wA.level, wB.level) + 2;
+        wA.evolved = true;
+        wA.unionId = u.id;
+        wA.evolvedName = u.name;
+        p.weapons = p.weapons.filter((w) => w !== wB);
+      }
+      this.evolutionsThisRun += 1;
+      this.screenFlash = 0.72;
+      this.screenFlashColor = '#e9d5ff';
+      this.callbacks.onSound?.('synergy');
+      this.pushToast(`UNION FORGED: ${u.name}! (+1 slot free!)`, u.color, u.icon, u.cutout);
+      this.burstParticles(p.x, p.y, 24, u.color, 34, 'confetti', 310);
+    } else if (choice.kind === 'limit_break') {
+      const id = choice.id as WeaponId;
+      const existing = p.weapons.find((w) => w.id === id);
+      if (existing) {
+        existing.limitBreak = (existing.limitBreak ?? 0) + 1;
+        existing.level += 1;
+        this.callbacks.onSound?.('levelup');
+        this.pushToast(`LIMIT BREAK: ${existing.evolvedName ?? WEAPONS[id].name} ★+${existing.limitBreak}!`, '#f59e0b', '★');
+      }
     } else if (choice.kind === 'weapon') {
       const id = choice.id as WeaponId;
       const existing = p.weapons.find((w) => w.id === id);
       if (existing) existing.level += 1;
-      else p.weapons.push({ id, level: 1, timer: 0.15, phase: 0 });
+      else if (p.weapons.length < 4) p.weapons.push({ id, level: 1, timer: 0.15, phase: 0 });
+      else {
+        p.coins += 40;
+        p.hp = Math.min(p.maxHp, p.hp + 25);
+        this.pushToast('4-Weapon Cap! +40 Coins & +25 HP', '#f59e0b', '💎');
+      }
       this.callbacks.onDiscovery?.('weapon', id);
     } else if (choice.kind === 'tome') {
       const id = choice.id as TomeId;
@@ -3862,6 +4553,15 @@ export class GameEngine {
 
   private checkSynergies(): void {
     const p = this.player;
+    this.recomputeSets();
+    if (!p.hasFullBelly && this.getRelicStacks('home_tiffin') > 0 && this.getRelicStacks('maskawala_hc') > 0) {
+      p.hasFullBelly = true;
+      const bonus = Math.round(p.maxHp * 0.2);
+      p.maxHp += bonus;
+      p.hp = Math.min(p.maxHp, p.hp + bonus);
+      this.callbacks.onSound?.('synergy');
+      this.pushToast('SYNERGY: FULL BELLY BUFF! (+20% HP & Heals)', '#2563eb', '🍱');
+    }
     if (p.hasHoldMyHand) return;
     const hasPolo = this.getRelicStacks('teal_polo') > 0;
     const hasHands = this.getRelicStacks('cold_hands_glove') > 0;
@@ -3869,6 +4569,7 @@ export class GameEngine {
     if ((hasPolo && hasHands) || (hasPolo && staticLv >= 2)) {
       p.hasHoldMyHand = true;
       this.save.synergyUnlocked = true;
+      this.callbacks.onPersist?.();
       this.screenFlash = 0.7;
       this.screenFlashColor = '#ffe4e6';
       this.callbacks.onSound?.('synergy');
@@ -3879,25 +4580,35 @@ export class GameEngine {
 
   private openChest(isBossChest = false): void {
     this.chestsOpened += 1;
-    this.callbacks.onSound?.('chest');
+    const luck = this.getLuck();
     const availableRelics = RELIC_ORDER.filter((id) => this.getRelicStacks(id) < MAX_RELIC_STACKS[id]);
-    const isJackpot = isBossChest ? this.rng.chance(0.45) : this.rng.chance(0.28);
-    const baseCoins = isBossChest ? 20 : 12;
-    const jackpotBonusCoins = isJackpot ? Math.round(this.rng.range(20, 46)) : 0;
+    const rollMulti = this.rng.next();
+    const slotCount: 1 | 3 | 5 =
+      rollMulti < Math.min(0.14, (isBossChest ? 0.08 : 0.04) * luck)
+        ? 5
+        : rollMulti < Math.min(0.45, (isBossChest ? 0.34 : 0.2) * luck)
+        ? 3
+        : 1;
+    const isJackpot = slotCount >= 3 || (isBossChest ? this.rng.chance(0.45) : this.rng.chance(0.28));
+    const baseCoins = isBossChest ? 14 : 8;
+    const jackpotBonusCoins = isJackpot ? Math.round(this.rng.range(10, 22) * (slotCount === 5 ? 1.4 : 1)) : 0;
+    const bonusDrops: NonNullable<ChestReward['bonusDrops']> = [];
 
     if (availableRelics.length === 0) {
       const total = baseCoins + 8 + jackpotBonusCoins;
       this.player.coins += total;
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(this.player.maxHp * 0.15));
+      this.callbacks.onSound?.('chest');
       this.pendingChestReward = {
         kind: 'coins',
-        name: isJackpot ? 'JACKPOT COIN VAULT!' : 'Maxed Relics Cache',
+        name: slotCount === 5 ? '5-SLOT COIN RAIN!!' : isJackpot ? 'JACKPOT COIN VAULT!' : 'Maxed Relics Cache',
         icon: '💎',
-        rarity: isJackpot ? 'legendary' : 'rare',
+        rarity: slotCount >= 3 || isJackpot ? 'legendary' : 'rare',
         desc: `+${total} Coins & +15% HP`,
         color: '#f59e0b',
         isJackpot,
         jackpotBonusCoins: total,
+        slotCount,
       };
       this.setMode('chest');
       return;
@@ -3917,9 +4628,30 @@ export class GameEngine {
     this.grantRelic(pickedRelic);
     const stacks = this.getRelicStacks(pickedRelic);
     this.player.coins += baseCoins + jackpotBonusCoins;
+
+    // Multi-item bonus drops for 3-slot & 5-slot chests!
+    const extraCount = slotCount - 1;
+    for (let i = 0; i < extraCount; i++) {
+      const moreRelics = RELIC_ORDER.filter((id) => this.getRelicStacks(id) < MAX_RELIC_STACKS[id]);
+      if (moreRelics.length > 0 && this.rng.chance(0.45)) {
+        const extraId = this.rng.pick(moreRelics);
+        const ed = RELICS[extraId];
+        this.grantRelic(extraId);
+        bonusDrops.push({ icon: ed.icon, name: ed.name, color: ed.color, cutout: ed.cutout, valueText: 'RELIC' });
+      } else if (this.rng.chance(0.35)) {
+        const healAmt = Math.round(this.player.maxHp * 0.14);
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + healAmt);
+        bonusDrops.push({ icon: '🍫', name: 'Hot Choc Sip', color: '#7c2d12', valueText: `+${healAmt} HP` });
+      } else {
+        const cAmt = Math.round(this.rng.range(6, 14));
+        this.player.coins += cAmt;
+        bonusDrops.push({ icon: '💰', name: 'Bonus Coins', color: '#f59e0b', valueText: `+${cAmt}` });
+      }
+    }
+
     this.burstParticles(this.player.x, this.player.y, 14, def.color, isJackpot ? 30 : 20, 'confetti', isJackpot ? 280 : 220);
 
-    // Build tantalizing decoy reel entries for the gambling spin!
+    // Build tantalizing decoy reel entries for the gambling spin (reveal SFX plays once on settle!)
     const reelItems: NonNullable<ChestReward['reelItems']> = [];
     for (let i = 0; i < 12; i++) {
       const rId = this.rng.pick(RELIC_ORDER);
@@ -3933,10 +4665,12 @@ export class GameEngine {
       icon: def.icon,
       cutout: def.cutout,
       rarity: def.rarity,
-      desc: `${def.effectText}${stacks > 1 ? ` (×${stacks})` : ''}${isJackpot ? ` · +${baseCoins + jackpotBonusCoins} coins (${baseCoins} + ${jackpotBonusCoins} bonus!)` : ` · +${baseCoins} coins`}`,
+      desc: `${def.effectText}${stacks > 1 ? ` (×${stacks})` : ''}${isJackpot ? ` · +${baseCoins + jackpotBonusCoins} coins!` : ` · +${baseCoins} coins`}`,
       color: def.color,
       isJackpot,
       jackpotBonusCoins: baseCoins + jackpotBonusCoins,
+      slotCount,
+      bonusDrops,
       reelItems,
     };
     this.setMode('chest');
@@ -3961,16 +4695,18 @@ export class GameEngine {
       }
     }
 
-    // Hold-Hands Heart Pulse
-    if (this.getRelicStacks('cold_hands_glove') > 0 || p.hasHoldMyHand) {
+    // Hold-Hands Heart Pulse (scales with stacks!)
+    const gloves = this.getRelicStacks('cold_hands_glove');
+    if (gloves > 0 || p.hasHoldMyHand) {
       p.handholdTimer -= dt;
       if (p.handholdTimer <= 0) {
         p.handholdTimer = p.hasHoldMyHand ? 6.5 : 10;
-        this.burstParticles(p.x, p.y, 18, '#fb7185', 14, 'heart', 175);
-        p.hp = Math.min(p.maxHp, p.hp + 6);
+        const pulseDmg = (22 + 12 * Math.max(1, gloves)) * this.getDamageMult();
+        this.burstParticles(p.x, p.y, p.z + 18, '#fb7185', 14, 'heart', 175);
+        p.hp = Math.min(p.maxHp, p.hp + 5 + Math.max(1, gloves));
         for (const e of this.enemies) {
           if (Math.hypot(e.x - p.x, e.y - p.y) < 190) {
-            this.damageEnemy(e, 34 * this.getDamageMult(), (e.x - p.x) / 80, (e.y - p.y) / 80, 260, p.hasHoldMyHand);
+            this.damageEnemy(e, pulseDmg, (e.x - p.x) / 80, (e.y - p.y) / 80, 260, p.hasHoldMyHand);
           }
         }
       }
@@ -3994,11 +4730,23 @@ export class GameEngine {
       p.fluteTimer -= dt;
       if (p.fluteTimer <= 0) {
         p.fluteTimer = 9;
-        this.addParticle({ x: p.x, y: p.y, z: 8, vx: 0, vy: 0, vz: 0, size: 220, color: '#38bdf8', life: 0.4, maxLife: 0.4, shape: 'ring', rot: 0, rotSpeed: 0 });
-        p.hp = Math.min(p.maxHp, p.hp + 5 * flute);
+        this.addParticle({ x: p.x, y: p.y, z: p.z + 8, vx: 0, vy: 0, vz: 0, size: 220, color: '#38bdf8', life: 0.4, maxLife: 0.4, shape: 'ring', rot: 0, rotSpeed: 0 });
+        this.healPlayer(Math.round(5 * flute * this.getArtMult()), '🪈');
         for (const e of this.enemies) {
           if (Math.hypot(e.x - p.x, e.y - p.y) < 220) e.latchedTimer = Math.max(e.latchedTimer, 1.8);
         }
+      }
+    }
+
+    // Floral Vase Charm periodic healing petal aura (art ref: painting-lotus-pot.jpg!)
+    const vase = this.getRelicStacks('floral_vase');
+    if (vase > 0) {
+      p.floralVaseTimer -= dt;
+      if (p.floralVaseTimer <= 0) {
+        p.floralVaseTimer = 11;
+        this.addParticle({ x: p.x, y: p.y, z: p.z + 8, vx: 0, vy: 0, vz: 0, size: 170, color: '#ec4899', life: 0.35, maxLife: 0.35, shape: 'ring', rot: 0, rotSpeed: 0 });
+        this.burstParticles(p.x, p.y, p.z + 16, '#fbcfe8', 10, 'heart', 120);
+        this.healPlayer(Math.round(7 * vase * this.getArtMult()), '🏺');
       }
     }
 
@@ -4010,6 +4758,130 @@ export class GameEngine {
         this.triggerConfettiNova('DEC 31 CONFETTI BLAST!! 🎉');
       }
     }
+  }
+
+  getReadyUnions(): UnionDef[] {
+    const out: UnionDef[] = [];
+    for (const uid of UNION_ORDER) {
+      const u = UNIONS[uid];
+      const wA = this.player.weapons.find((w) => w.id === u.weaponA);
+      const wB = this.player.weapons.find((w) => w.id === u.weaponB);
+      if (!wA || !wB || wA.unionId || wB.unionId) continue;
+      if (wA.level >= u.minLevel && wB.level >= u.minLevel) out.push(u);
+    }
+    return out;
+  }
+
+  healPlayer(amount: number, icon = '💗'): void {
+    const p = this.player;
+    const amt = Math.max(1, Math.round(amount * (p.hasFullBelly ? 1.15 : 1)));
+    p.hp = Math.min(p.maxHp, p.hp + amt);
+    this.addFloat(p.x, p.y, p.z + 36, `+${amt} ${icon}`, '#ec4899', 13, false);
+    if (this.hasArcana('no_milk')) {
+      this.addParticle({ x: p.x, y: p.y, z: p.z + 8, vx: 0, vy: 0, vz: 0, size: 165, color: '#f472b6', life: 0.3, maxLife: 0.3, shape: 'ring', rot: 0, rotSpeed: 0 });
+      for (const e of this.enemies) {
+        if (Math.hypot(e.x - p.x, e.y - p.y) < 165) this.damageEnemy(e, 45 * this.getDamageMult(), 0, 0, 220, false);
+      }
+    }
+  }
+
+  openArcanaModal(): void {
+    const remaining = ARCANA_ORDER.filter((id) => !this.player.arcanas.includes(id));
+    if (remaining.length === 0) return;
+    const pool = [...remaining].sort(() => this.rng.next() - 0.5);
+    this.pendingArcanaChoices = pool.slice(0, Math.min(3, pool.length));
+    this.callbacks.onSound?.('levelup');
+    this.setMode('arcana');
+  }
+
+  applyArcana(id: ArcanaId): void {
+    if (!this.player.arcanas.includes(id)) {
+      this.player.arcanas.push(id);
+      const def = ARCANAS[id];
+      this.callbacks.onSound?.('synergy');
+      this.pushToast(`ARCANA: ${def.name}!`, def.color, def.icon);
+      this.burstParticles(this.player.x, this.player.y, this.player.z + 18, def.color, 20, 'confetti', 220);
+    }
+    this.pendingArcanaChoices = [];
+    this.setMode('playing');
+  }
+
+  triggerMiniEvent(idx: number): void {
+    const p = this.player;
+    if (idx === 0) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      this.spawnShrineAt('tiffin_pod', p.x + Math.cos(ang) * 260, p.y + Math.sin(ang) * 260);
+      this.pushToast('EVENT: Home Tiffin Drop Pod landed nearby! 🍱', '#2563eb', '🪂');
+    } else if (idx === 1) {
+      this.pushToast('EVENT: FC Road 6 PM Rush Hour! 🛺', '#eab308', '🛺');
+      for (let i = 0; i < 6 && this.enemies.length < MAX_ENEMIES; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        this.spawnEnemy('fc_auto', p.x + Math.cos(a) * 390, p.y + Math.sin(a) * 390);
+      }
+    } else if (idx === 2) {
+      this.pushToast('EVENT: Golden Coin-Pinata Macaque Rush! 🪙', '#65a30d', '🪷');
+      for (let i = 0; i < 5 && this.enemies.length < MAX_ENEMIES; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const m = this.spawnEnemy('macaque_bandit', p.x + Math.cos(a) * 360, p.y + Math.sin(a) * 360);
+        m.coins = 5;
+      }
+    } else {
+      this.pushToast('EVENT: Free Grading Anvil dropped nearby! 🔨', '#0284c7', '🔨');
+      const ang = this.rng.range(0, Math.PI * 2);
+      this.spawnShrineAt('anvil', p.x + Math.cos(ang) * 250, p.y + Math.sin(ang) * 250);
+    }
+  }
+
+  transitionToNextMap(): void {
+    const idx = MAP_ORDER.indexOf(this.mapId);
+    const nextMap = MAP_ORDER[(idx + 1) % MAP_ORDER.length]!;
+    this.mapId = nextMap;
+    this.enemies = [];
+    this.bosses = [];
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.pickups = [];
+    this.shrines = [];
+    this.props = [];
+    this.platforms = [];
+    this.pillars = [];
+    this.player.x = 0;
+    this.player.y = 0;
+    this.player.z = 0;
+    this.player.groundZ = 0;
+    this.camX = 0;
+    this.camY = 0;
+    this.generatePlatforms();
+    this.spawnInitialShrines();
+    this.generateProps();
+    this.generatePillars();
+    this.spawnInitialWave();
+    this.nextBossTime = this.timeSec + 75;
+    this.screenFlash = 0.65;
+    this.screenFlashColor = '#e9d5ff';
+    this.callbacks.onMapTransition?.(nextMap);
+    this.callbacks.onSound?.('synergy');
+    this.pushToast(`WARPED → ${MAPS[nextMap].name}! Build kept!`, MAPS[nextMap].accent, '🌀');
+  }
+
+  checkChallenges(won: boolean): void {
+    const earned: ChallengeId[] = [];
+    if (this.bossesKilled.length > 0 && this.milkHitsTaken === 0) earned.push('clean_dev');
+    if (this.maxCombo >= 100) earned.push('fever_100');
+    if (this.save.modifiers?.inverse && (won || this.timeSec >= 180)) earned.push('win_inverse');
+    if (this.evolutionsThisRun >= 2) earned.push('double_evo');
+    if (this.pillarCrushes >= 5) earned.push('pillar_wrecker');
+    if (this.player.level >= 31) earned.push('level_31');
+    let added = false;
+    for (const cid of earned) {
+      if (!this.save.completedChallenges.includes(cid)) {
+        this.save.completedChallenges.push(cid);
+        const def = CHALLENGES.find((c) => c.id === cid);
+        if (def) this.pushToast(`CONTRACT STAMPED: ${def.title} (+2% coins!)`, '#10b981', def.icon);
+        added = true;
+      }
+    }
+    if (added) this.callbacks.onPersist?.();
   }
 
   private triggerConfettiNova(msg: string): void {
@@ -4028,7 +4900,7 @@ export class GameEngine {
   }
 
   // ---- FX HELPERS ----
-  private addArc(x1: number, y1: number, x2: number, y2: number, color: string, width: number): void {
+  private addArc(x1: number, y1: number, x2: number, y2: number, color: string, width: number, z = this.player.z + 12): void {
     const pts = [{ x: x1, y: y1 }];
     const steps = 4;
     for (let i = 1; i < steps; i++) {
@@ -4039,7 +4911,7 @@ export class GameEngine {
       });
     }
     pts.push({ x: x2, y: y2 });
-    this.arcs.push({ points: pts, life: 0.16, maxLife: 0.16, color, width });
+    this.arcs.push({ points: pts, z, life: 0.16, maxLife: 0.16, color, width });
   }
 
   private addParticle(pt: Particle): void {
@@ -4123,27 +4995,36 @@ export class GameEngine {
   buildSummary(victory: boolean): RunSummary {
     const p = this.player;
     const diff = DIFFICULTIES[this.save.difficulty ?? 'normal'];
+    const modMult =
+      (this.save.modifiers?.hyper ? 1.45 : 1) *
+      (this.save.modifiers?.inverse ? 1.5 : 1) *
+      this.getChallengeCoinBonus() *
+      (this.player.activeSets.includes('PUNE') ? 1.25 : 1);
+    const rawCoins = Math.max(
+      10,
+      Math.round((p.coins * 0.25 + this.timeSec * 0.16 + p.kills * 0.08 + this.bossesKilled.length * 30) * diff.coins * modMult)
+    );
+    const base = !victory ? this.runBankedBaseline : null;
     return {
       mapId: this.mapId,
       loopNumber: this.loopNumber,
       timeSec: Math.floor(this.timeSec),
       level: p.level,
-      kills: p.kills,
-      coinsEarned: Math.max(
-        10,
-        Math.round((p.coins * 0.45 + this.timeSec * 0.18 + p.kills * 0.12 + this.bossesKilled.length * 35) * diff.coins)
-      ),
+      kills: base ? Math.max(0, p.kills - base.kills) : p.kills,
+      coinsEarned: base ? Math.max(0, rawCoins - base.coinsEarned) : rawCoins,
       maxCombo: this.maxCombo,
-      bossesKilled: [...this.bossesKilled],
-      devBeaten: this.bossesKilled.includes('dev'),
+      bossesKilled: base ? this.bossesKilled.slice(base.bossesKilledLen) : [...this.bossesKilled],
+      devBeaten: base ? this.bossesKilled.slice(base.bossesKilledLen).includes('dev') : this.bossesKilled.includes('dev'),
       synergyTriggered: p.hasHoldMyHand,
-      intMaxUsed: this.save.intMaxTriggered,
-      wrapsCount: p.wraps,
-      bonksCount: p.bonks,
+      intMaxUsed: this.intMaxUsedThisRun,
+      wrapsCount: base ? Math.max(0, p.wraps - base.wraps) : p.wraps,
+      bonksCount: base ? Math.max(0, p.bonks - base.bonks) : p.bonks,
       victory,
       difficulty: this.save.difficulty ?? 'normal',
       evolutions: p.weapons.filter((w) => w.evolvedId).map((w) => w.evolvedId!),
-      damageDone: Math.round(this.damageDone),
+      modifiers: { ...(this.save.modifiers ?? { hurry: false, hyper: false, inverse: false }) },
+      damageByWeapon: { ...this.damageByWeapon },
+      damageDone: Math.round(base ? Math.max(0, this.damageDone - base.damageDone) : this.damageDone),
       weapons: p.weapons.map((w) => ({ id: w.id, level: w.level })),
       tomes: p.tomes.map((t) => ({ id: t.id, level: t.level })),
       relics: Object.entries(p.relics)

@@ -1,15 +1,17 @@
 import { BOSSES, DEFAULT_DEV_ROASTS, VIRAL_ROASTS } from './data/bosses.ts';
 import { ENEMIES } from './data/enemies.ts';
+import { ARCANAS, CHALLENGES, HEROES, HERO_ORDER, SET_BONUSES } from './data/extras.ts';
 import { MAP_ORDER, MAPS, getMapUnlockStatus, isMapUnlocked } from './data/maps.ts';
-import { GALLERY_MEMORIES, META_UPGRADES, VAULT_LETTERS } from './data/meta.ts';
+import { GALLERY_MEMORIES, META_UPGRADES, SECRET_CODES, VAULT_LETTERS } from './data/meta.ts';
 import { RELICS, RELIC_ORDER } from './data/relics.ts';
 import { TOMES, TOME_ORDER } from './data/tomes.ts';
 import { EVOLUTIONS, EVOLUTION_ORDER, WEAPONS, WEAPON_ORDER } from './data/weapons.ts';
 import { DIFFICULTIES, GameEngine } from './engine.ts';
-import { buyMetaUpgrade, exportSaveCode, getMetaCost, importSaveCode, persistSave } from './save.ts';
-import type { DifficultyId, MapId, RunSummary, SaveData } from './types.ts';
+import { buyMetaUpgrade, exportSaveCode, getMetaCost, importSaveCode, persistSave, redeemSecretCode } from './save.ts';
+import { sharePolaroidRunCard } from './shareCard.ts';
+import type { ArcanaId, DifficultyId, HeroId, MapId, RunModifiers, RunSummary, SaveData, WeaponId } from './types.ts';
 
-type SubScreen = null | 'codex' | 'shop' | 'vault';
+type SubScreen = null | 'codex' | 'shop' | 'vault' | 'finale';
 type CodexTab = 'weapons' | 'tomes' | 'relics' | 'enemies' | 'bosses' | 'art' | 'history';
 
 const SVG_VOL_ON = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" opacity="0.2"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
@@ -21,6 +23,37 @@ const SVG_PAUSE = `<svg viewBox="0 0 24 24" width="16" height="16" fill="current
 function formatTime(sec: number): string {
   const s = Math.floor(sec);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getIstCountdown(): { isDec31OrAfter: boolean; text: string } {
+  const now = new Date();
+  // Shift to IST (+05:30) cleanly using UTC epoch math
+  const istMs = now.getTime() + 5.5 * 3600 * 1000;
+  const ist = new Date(istMs);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth(); // 11 = Dec
+  const date = ist.getUTCDate();
+  if ((month === 11 && date === 31) || (month === 0 && date === 1)) {
+    return { isDec31OrAfter: true, text: '🎆 HAPPY MOD-365! DEC 31 FINALE LIVE!' };
+  }
+  const targetUtcMs = Date.UTC(year, 11, 31, 0, 0, 0) - 5.5 * 3600 * 1000;
+  const diff = targetUtcMs - now.getTime();
+  if (diff <= 0) {
+    return { isDec31OrAfter: true, text: '🎆 HAPPY MOD-365! REPLAY FINALE!' };
+  }
+  const days = Math.floor(diff / 86400000);
+  const hrs = Math.floor((diff % 86400000) / 3600000);
+  const mins = Math.floor((diff % 3600000) / 60000);
+  return { isDec31OrAfter: false, text: `⏳ ${days}d ${hrs}h ${mins}m to Dec 31 Wrap` };
 }
 
 export class GameUI {
@@ -46,6 +79,7 @@ export class GameUI {
     esdFill?: HTMLElement;
     esdText?: HTMLElement;
     statsText?: HTMLElement;
+    comboPill?: HTMLElement;
     loadout?: HTMLElement;
     bossWrap?: HTMLElement;
     toasts?: HTMLElement;
@@ -107,6 +141,10 @@ export class GameUI {
       this.renderVault();
       return;
     }
+    if (this.subScreen === 'finale') {
+      this.renderFinale();
+      return;
+    }
 
     switch (this.engine.mode) {
       case 'title':
@@ -117,6 +155,9 @@ export class GameUI {
         break;
       case 'levelup':
         this.renderLevelUp();
+        break;
+      case 'arcana':
+        this.renderArcana();
         break;
       case 'chest':
         this.renderChest();
@@ -141,8 +182,15 @@ export class GameUI {
       this.save.discoveredTomes.length +
       this.save.discoveredRelics.length +
       this.save.discoveredEnemies.length +
-      this.save.discoveredBosses.length;
-    const totalDisc = WEAPON_ORDER.length + TOME_ORDER.length + RELIC_ORDER.length + Object.keys(ENEMIES).length + Object.keys(BOSSES).length;
+      this.save.discoveredBosses.length +
+      this.save.discoveredEvolutions.length;
+    const totalDisc =
+      WEAPON_ORDER.length +
+      TOME_ORDER.length +
+      RELIC_ORDER.length +
+      Object.keys(ENEMIES).length +
+      Object.keys(BOSSES).length +
+      EVOLUTION_ORDER.length;
 
     const mapCards = MAP_ORDER.map((id) => {
       const m = MAPS[id];
@@ -163,12 +211,23 @@ export class GameUI {
       `;
     }).join('');
 
+    const countdown = getIstCountdown();
+    const heroCards = HERO_ORDER.map((hid) => {
+      const h = HEROES[hid];
+      const unlocked = h.isUnlocked(this.save);
+      const active = this.save.selectedHero === hid && unlocked;
+      return `<button class="hero-chip ${active ? 'active' : ''} ${unlocked ? '' : 'locked'}" data-hero="${hid}" ${unlocked ? '' : 'disabled'} title="${unlocked ? h.tagline : h.unlockHint}">
+        ${unlocked && h.cutout ? `<img src="${h.cutout}" alt="${h.name}" />` : `<span>${unlocked ? h.icon : '🔒'}</span>`}
+        <small>${h.name.split(' ')[0]}</small>
+      </button>`;
+    }).join('');
+
     this.root.innerHTML = `
       <div class="screen-overlay title-screen">
         <div class="panel-card">
           <div class="hero-brand">
             <img class="sticker-clutch-float" src="./assets/cutouts/flower-clutch.png" alt="Flower Clutch" />
-            <span class="brand-pill">DEC 31 · MOD 365 EDITION</span>
+            <button class="countdown-pill ${countdown.isDec31OrAfter ? 'live' : ''}" id="btn-finale">${countdown.text}</button>
             <h1 class="brand-title">CLUTCHWARS</h1>
             <p class="brand-sub">Pastel chaos · ℤ wraps forever · ℝ &amp; ℂ are frauds</p>
           </div>
@@ -181,6 +240,8 @@ export class GameUI {
             <img class="sticker-polo" src="./assets/cutouts/teal-polo-clutched.png" alt="Teal Knit Polo with Flower Clutch" />
           </div>
 
+          <div class="hero-strip" role="group" aria-label="Hero">${heroCards}</div>
+
           <div class="map-grid">${mapCards}</div>
 
           <div class="diff-row" role="group" aria-label="Difficulty">
@@ -190,6 +251,21 @@ export class GameUI {
                   `<button class="diff-pill ${d} ${this.save.difficulty === d ? 'active' : ''}" data-diff="${d}">${
                     d === 'chill' ? '🌿 Cozy' : d === 'normal' ? '✨ Normal' : '🔥 Chaos'
                   }</button>`
+              )
+              .join('')}
+          </div>
+
+          <div class="mod-row" role="group" aria-label="Run Modifiers">
+            ${(
+              [
+                ['hurry', '⚡ Hurry', '1.75× clock'],
+                ['hyper', '🚀 Hyper', '+22% SPD · +45% coins'],
+                ['inverse', '−ℤ Inverse', 'Twilight · +50% coins'],
+              ] as Array<[keyof RunModifiers, string, string]>
+            )
+              .map(
+                ([k, lbl, tip]) =>
+                  `<button class="mod-pill ${this.save.modifiers?.[k] ? 'active' : ''}" data-mod="${k}" title="${tip}">${lbl}</button>`
               )
               .join('')}
           </div>
@@ -231,7 +307,30 @@ export class GameUI {
         this.render();
       };
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mod]').forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.dataset.mod as keyof RunModifiers;
+        if (!this.save.modifiers) this.save.modifiers = { hurry: false, hyper: false, inverse: false };
+        this.save.modifiers[k] = !this.save.modifiers[k];
+        persistSave(this.save);
+        this.render();
+      };
+    });
     this.root.querySelector('#play-btn')?.addEventListener('click', () => this.onStartRun(this.selectedMap));
+    this.root.querySelector('#btn-finale')?.addEventListener('click', () => {
+      this.subScreen = 'finale';
+      this.render();
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-hero]').forEach((btn) => {
+      btn.onclick = () => {
+        const hid = btn.dataset.hero as HeroId;
+        if (HEROES[hid]?.isUnlocked(this.save)) {
+          this.save.selectedHero = hid;
+          persistSave(this.save);
+          this.render();
+        }
+      };
+    });
     this.root.querySelector('#btn-codex')?.addEventListener('click', () => {
       this.subScreen = 'codex';
       this.render();
@@ -267,6 +366,7 @@ export class GameUI {
           </div>
         </div>
         <div class="loadout-strip" id="hud-loadout"></div>
+        <div class="combo-pill" id="hud-combo" style="display:none;"></div>
         <div class="hud-boss-wrap" id="hud-boss"></div>
       </div>
 
@@ -288,6 +388,7 @@ export class GameUI {
     this.hudRefs.esdFill = this.root.querySelector('#hud-esd') as HTMLElement;
     this.hudRefs.esdText = this.root.querySelector('#hud-esd-txt') as HTMLElement;
     this.hudRefs.statsText = this.root.querySelector('#hud-stats-txt') as HTMLElement;
+    this.hudRefs.comboPill = this.root.querySelector('#hud-combo') as HTMLElement;
     this.hudRefs.loadout = this.root.querySelector('#hud-loadout') as HTMLElement;
     this.hudRefs.bossWrap = this.root.querySelector('#hud-boss') as HTMLElement;
     this.hudRefs.toasts = this.root.querySelector('#hud-toasts') as HTMLElement;
@@ -341,6 +442,18 @@ export class GameUI {
     this.hudRefs.esdFill!.style.width = `${Math.min(100, p.staticCharge)}%`;
     this.hudRefs.esdText!.textContent = p.staticCharge >= 100 ? '⚡ SLAM NOW!' : `ESD ${Math.floor(p.staticCharge)}%`;
     this.hudRefs.statsText!.innerHTML = `Lv ${p.level} · ${formatTime(this.engine.timeSec)} · <i class="coin-dot"></i>${p.coins} · ↻${this.engine.loopNumber}`;
+
+    if (this.hudRefs.comboPill) {
+      const c = this.engine.combo;
+      if (c >= 5) {
+        this.hudRefs.comboPill.style.display = 'inline-flex';
+        const ft = this.engine.feverTier;
+        this.hudRefs.comboPill.className = `combo-pill ${ft >= 2 ? 'fever-gold' : ft === 1 ? 'fever-warm' : ''}`;
+        this.hudRefs.comboPill.textContent = ft >= 2 ? `🔥 ${c}× FEVER (1.5× COINS)` : ft === 1 ? `✨ ${c}× COMBO (1.25× COINS)` : `${c}× COMBO`;
+      } else {
+        this.hudRefs.comboPill.style.display = 'none';
+      }
+    }
 
     // Compact single-row loadout strip: active weapons + 1 relic summary counter!
     const badges: string[] = [];
@@ -456,18 +569,46 @@ export class GameUI {
     const cards = this.engine.currentChoices
       .map((c, idx) => {
         const isEvo = c.kind === 'evolution';
+        const isUnion = c.kind === 'union';
+        const isLb = c.kind === 'limit_break';
         const alreadyPicked = picked.has(idx);
+        const isPinned = Boolean(
+          this.engine.lockedChoice &&
+            this.engine.lockedChoice.kind === c.kind &&
+            this.engine.lockedChoice.id === c.id
+        );
+        const canBanish = !spinning && !isTriple && !alreadyPicked && this.engine.player.banishes > 0 && !isEvo && !isUnion && !isLb && c.kind !== 'heal';
+        const canLock = !spinning && !isTriple && !alreadyPicked && this.engine.player.locks > 0 && c.kind !== 'heal' && !isPinned;
+        const crown = isUnion
+          ? `<div class="evo-crown-tag" style="background:#8b5cf6;">💐 UNION · FREES 1 SLOT</div>`
+          : isEvo
+          ? `<div class="evo-crown-tag">★ SUPER WEAPON · EVOLUTION ★</div>`
+          : isLb
+          ? `<div class="pin-crown-tag">★ LIMIT BREAK OVERFLOW</div>`
+          : isPinned
+          ? `<div class="pin-crown-tag">🌼 CLIPPED FOR NEXT ROLL</div>`
+          : '';
         return `
-          <button class="choice-card rarity-${c.rarity} ${isEvo ? 'is-evolution' : ''} ${alreadyPicked ? 'is-picked' : ''} ${isTriple ? 'triple-glow' : ''}" data-choice="${idx}" ${alreadyPicked || spinning || isTriple ? 'disabled' : ''}>
-            ${isEvo ? `<div class="evo-crown-tag">★ SUPER WEAPON · EVOLUTION ★</div>` : ''}
-            <div class="choice-icon ${isEvo ? 'evo-icon-glow' : ''}" style="background:${c.color}33">${c.cutout ? `<img src="${c.cutout}" />` : c.icon}</div>
-            <div class="choice-body">
-              <div class="choice-meta">${isEvo ? `SUPER · ${c.subtitle.replace(/^EVOLUTION · /, '')}` : `${c.rarity} · ${c.subtitle}`}${alreadyPicked ? ' · ✓ PICKED' : ''}</div>
-              <h4>${c.name}</h4>
-              <div class="choice-desc">${c.effectLine}</div>
-              ${c.evoHint && !isEvo ? `<div class="evo-hint-pill">🔗 ${c.evoHint}</div>` : ''}
-            </div>
-          </button>
+          <div class="choice-slot">
+            <button class="choice-card rarity-${c.rarity} ${isEvo || isUnion ? 'is-evolution' : ''} ${alreadyPicked ? 'is-picked' : ''} ${isTriple ? 'triple-glow' : ''} ${isPinned ? 'is-locked-card' : ''}" data-choice="${idx}" ${alreadyPicked || spinning || isTriple ? 'disabled' : ''}>
+              ${crown}
+              <div class="choice-icon ${isEvo || isUnion ? 'evo-icon-glow' : ''}" style="background:${c.color}33">${c.cutout ? `<img src="${c.cutout}" />` : c.icon}</div>
+              <div class="choice-body">
+                <div class="choice-meta">${isUnion ? 'MYTHIC UNION' : isEvo ? `SUPER · ${c.subtitle.replace(/^EVOLUTION · /, '')}` : isLb ? 'LIMIT BREAK' : `${c.rarity} · ${c.subtitle}`}${alreadyPicked ? ' · ✓ PICKED' : ''}</div>
+                <h4>${c.name}</h4>
+                <div class="choice-desc">${c.effectLine}</div>
+                ${c.evoHint && !isEvo ? `<div class="evo-hint-pill">🔗 ${c.evoHint}</div>` : ''}
+              </div>
+            </button>
+            ${
+              canBanish || canLock
+                ? `<div class="choice-mini-actions">
+                    ${canLock ? `<button class="mini-act lock" data-lock="${idx}" title="Clip for next roll">🌼 Lock (${this.engine.player.locks})</button>` : ''}
+                    ${canBanish ? `<button class="mini-act banish" data-banish="${idx}" title="Send to backbench this run">🚫 Banish (${this.engine.player.banishes})</button>` : ''}
+                  </div>`
+                : ''
+            }
+          </div>
         `;
       })
       .join('');
@@ -513,7 +654,10 @@ export class GameUI {
               ? `<button class="btn soft" id="btn-skip-roll">⚡ Skip Spin</button>`
               : isTriple
               ? `<button class="btn primary" id="btn-claim-all">🎉 CLAIM ALL 3 UPGRADES!</button>`
-              : `<button class="btn soft" id="btn-reroll" ${this.engine.player.rerolls <= 0 ? 'disabled' : ''}>🎲 Reroll (${this.engine.player.rerolls} left)</button>`
+              : `<div class="lvl-action-row">
+                  <button class="btn soft" id="btn-reroll" ${this.engine.player.rerolls <= 0 ? 'disabled' : ''}>🎲 Reroll (${this.engine.player.rerolls})</button>
+                  <button class="btn soft" id="btn-skip-xp">⏭ Skip (+25% XP)</button>
+                </div>`
           }
         </div>
       </div>
@@ -593,6 +737,21 @@ export class GameUI {
     this.root.querySelector('#btn-reroll')?.addEventListener('click', () => {
       if (this.engine.rerollChoices()) this.render();
     });
+    this.root.querySelector('#btn-skip-xp')?.addEventListener('click', () => {
+      this.engine.skipLevelUp();
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-banish]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (this.engine.banishChoice(Number(btn.dataset.banish))) this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-lock]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (this.engine.lockChoice(Number(btn.dataset.lock))) this.render();
+      };
+    });
   }
 
   private renderChest(): void {
@@ -610,15 +769,25 @@ export class GameUI {
       <div class="screen-overlay" id="chest-overlay">
         <div class="panel-card chest-card" id="chest-card" style="text-align:center;position:relative;overflow:hidden;">
           <div class="chest-confetti-layer" id="chest-confetti"></div>
-          <span class="brand-pill" id="chest-pill" style="background:#f59e0b">${spinning ? '🎰 ROLLING DROP…' : `${r.rarity.toUpperCase()} CHEST DROP!`}</span>
+          <span class="brand-pill" id="chest-pill" style="background:#f59e0b">${spinning ? `🎰 ROLLING ${(r.slotCount ?? 1) >= 3 ? `${r.slotCount}-SLOT ` : ''}DROP…` : `${(r.slotCount ?? 1) >= 3 ? `${r.slotCount}-SLOT ` : ''}${r.rarity.toUpperCase()} DROP!`}</span>
           <div class="chest-slot-window" id="chest-slot">
             <div class="chest-slot-frame ${spinning ? 'spinning' : `rarity-${r.rarity}`}" id="chest-frame" style="background:${r.color}33;">
               <div id="chest-symbol">${r.cutout ? `<img src="${r.cutout}" />` : `<span>${r.icon}</span>`}</div>
             </div>
           </div>
-          <div id="chest-jackpot-badge" class="jackpot-pill" style="display:none;">🎉 JACKPOT +${r.jackpotBonusCoins ?? 0} COINS!</div>
+          <div id="chest-jackpot-badge" class="jackpot-pill" style="display:none;">🎉 ${(r.slotCount ?? 1) >= 3 ? `${r.slotCount}-SLOT ` : ''}JACKPOT +${r.jackpotBonusCoins ?? 0} COINS!</div>
           <h2 id="chest-name" style="font-family:'Fredoka',sans-serif;margin:4px 0;">${spinning ? '???' : r.name}</h2>
-          <p class="brand-sub" id="chest-desc" style="margin-bottom:16px;min-height:34px;">${spinning ? 'Tap card to skip spin!' : r.desc}</p>
+          <p class="brand-sub" id="chest-desc" style="margin-bottom:10px;min-height:28px;">${spinning ? 'Tap card or Space to reveal!' : r.desc}</p>
+          <div id="chest-bonus-row" class="chest-bonus-row" style="display:${!spinning && r.bonusDrops?.length ? 'flex' : 'none'};">${
+            !spinning && r.bonusDrops?.length
+              ? r.bonusDrops
+                  .map(
+                    (bd) =>
+                      `<div class="chest-bonus-chip" style="border-color:${bd.color}">${bd.cutout ? `<img src="${bd.cutout}" />` : `<span>${bd.icon}</span>`}<b>${bd.valueText}</b></div>`
+                  )
+                  .join('')
+              : ''
+          }</div>
           <button class="btn primary" id="btn-chest-ok">${spinning ? 'SPINNING… (TAP)' : 'KEEP BONKING <small style="opacity:0.85;font-size:12px;">(SPACE)</small>'}</button>
         </div>
       </div>
@@ -658,6 +827,16 @@ export class GameUI {
       pillEl.style.background = rarityColors[r.rarity] ?? '#f59e0b';
       nameEl.textContent = r.name;
       descEl.textContent = r.desc;
+      const bonusRow = this.root.querySelector('#chest-bonus-row') as HTMLElement | null;
+      if (bonusRow && r.bonusDrops?.length) {
+        bonusRow.style.display = 'flex';
+        bonusRow.innerHTML = r.bonusDrops
+          .map(
+            (bd) =>
+              `<div class="chest-bonus-chip" style="border-color:${bd.color}">${bd.cutout ? `<img src="${bd.cutout}" />` : `<span>${bd.icon}</span>`}<b>${bd.valueText}</b></div>`
+          )
+          .join('');
+      }
       btnEl.innerHTML = `KEEP BONKING <small style="opacity:0.85;font-size:12px;">(SPACE)</small>`;
       if (r.isJackpot) {
         jpEl.style.display = 'inline-block';
@@ -754,20 +933,75 @@ export class GameUI {
   }
 
   private renderPause(): void {
+    const grimoireEntries = EVOLUTION_ORDER.map((eid) => {
+      const evo = EVOLUTIONS[eid];
+      const wDef = WEAPONS[evo.weaponId];
+      const tDef = TOMES[evo.tomeId];
+      const ownedW = this.engine.player.weapons.find((w) => w.id === evo.weaponId);
+      const tomeLv = this.engine.getTomeLevel(evo.tomeId);
+      const evolved = Boolean(ownedW?.evolved);
+      const ready = Boolean(ownedW && !evolved && ownedW.level >= evo.minWeaponLevel && tomeLv >= 1);
+      const rank = ready ? 0 : evolved ? 1 : ownedW || tomeLv > 0 ? 2 : 3;
+      const cls = evolved ? 'is-evolved' : ready ? 'is-ready' : ownedW || tomeLv > 0 ? 'is-active' : '';
+      const status = evolved
+        ? '★ EVOLVED'
+        : ready
+        ? '⚡ READY!'
+        : `${ownedW ? `Lv${ownedW.level}` : '–'}/${evo.minWeaponLevel} + ${tomeLv > 0 ? `T${tomeLv}` : '–'}`;
+      return {
+        rank,
+        html: `
+        <div class="grim-row ${cls}">
+          <span class="grim-pair">${wDef.icon} + ${tDef.icon}</span>
+          <span class="grim-name">${evolved || ready || this.save.discoveredEvolutions.includes(eid) ? evo.name : '???'}</span>
+          <span class="grim-stat">${status}</span>
+        </div>`,
+      };
+    });
+    grimoireEntries.sort((a, b) => a.rank - b.rank);
+    const grimoire = grimoireEntries.map((x) => x.html).join('');
+
     this.root.innerHTML = `
       <div class="screen-overlay">
         <div class="panel-card" style="text-align:center;">
-          <h2 style="font-family:'Fredoka',sans-serif;margin:0 0 8px;">Paused ⏸</h2>
-          <p class="brand-sub">Loop ${this.engine.loopNumber} · ${formatTime(this.engine.timeSec)} · Lv ${this.engine.player.level}</p>
+          <h2 style="font-family:'Fredoka',sans-serif;margin:0 0 4px;">Paused ⏸</h2>
+          <p class="brand-sub" style="margin-bottom:8px;">Loop ${this.engine.loopNumber} · ${formatTime(this.engine.timeSec)} · Lv ${this.engine.player.level}</p>
+          <div class="grimoire-box">
+            <div class="grimoire-head">📖 Lesson Plan Pairs (Evolutions)</div>
+            ${grimoire}
+          </div>
+          ${
+            this.engine.player.activeSets.length > 0
+              ? `<div class="set-row">${this.engine.player.activeSets
+                  .map((tag) => `<span class="set-pill">${SET_BONUSES[tag].icon} ${SET_BONUSES[tag].name}</span>`)
+                  .join('')}</div>`
+              : ''
+          }
+          <div class="comfort-row">
+            <button class="mod-pill ${this.save.liteFx ? 'active' : ''}" data-comfort="liteFx">🔋 Lite FX</button>
+            <button class="mod-pill ${this.save.reducedMotion ? 'active' : ''}" data-comfort="reducedMotion">🌙 Calm</button>
+            <button class="mod-pill ${this.save.leftyControls ? 'active' : ''}" data-comfort="leftyControls">🤚 Lefty</button>
+            <button class="mod-pill ${this.save.hapticsEnabled ? 'active' : ''}" data-comfort="hapticsEnabled">📳 Buzz</button>
+          </div>
           <div class="choice-list">
             <button class="btn primary" id="p-resume">RESUME</button>
-            <button class="btn soft" id="p-music">${this.save.musicEnabled ? '🎵 Music: ON' : '🎵 Music: OFF'}</button>
-            <button class="btn soft" id="p-mute">${this.save.muted ? '🔇 SFX: MUTED' : '🔊 SFX: ON'}</button>
+            <div class="lvl-action-row">
+              <button class="btn soft" id="p-music">${this.save.musicEnabled ? '🎵 Music: ON' : '🎵 Music: OFF'}</button>
+              <button class="btn soft" id="p-mute">${this.save.muted ? '🔇 SFX: OFF' : '🔊 SFX: ON'}</button>
+            </div>
             <button class="btn soft" id="p-quit">Back to Title</button>
           </div>
         </div>
       </div>
     `;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-comfort]').forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.dataset.comfort as 'liteFx' | 'reducedMotion' | 'leftyControls' | 'hapticsEnabled';
+        this.save[k] = !this.save[k];
+        this.engine.callbacks.onPersist?.();
+        this.render();
+      };
+    });
     this.root.querySelector('#p-resume')?.addEventListener('click', () => this.engine.setMode('playing'));
     this.root.querySelector('#p-music')?.addEventListener('click', () => {
       this.onToggleMusic();
@@ -783,6 +1017,29 @@ export class GameUI {
   private renderEnd(): void {
     const s = this.lastSummary;
     const isWin = this.engine.mode === 'victory';
+    const dpsEntries = Object.entries(s?.damageByWeapon ?? {})
+      .filter(([, v]) => (v ?? 0) > 0)
+      .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
+    const dpsTotal = dpsEntries.reduce((sum, [, v]) => sum + (v ?? 0), 0) || 1;
+    const dpsHtml =
+      dpsEntries.length > 0
+        ? `<div class="dps-chart">
+            <div class="grimoire-head">⚔️ Weapon Damage Breakdown</div>
+            ${dpsEntries
+              .slice(0, 4)
+              .map(([wId, dmg]) => {
+                const def = WEAPONS[wId as WeaponId];
+                const pct = Math.round(((dmg ?? 0) / dpsTotal) * 100);
+                return `<div class="dps-row">
+                  <span class="dps-name">${def?.icon ?? '✨'} ${def?.name ?? wId}</span>
+                  <div class="dps-track"><div class="dps-fill" style="width:${pct}%;background:${def?.color ?? '#ff6f9c'}"></div></div>
+                  <span class="dps-val">${pct}%</span>
+                </div>`;
+              })
+              .join('')}
+          </div>`
+        : '';
+
     this.root.innerHTML = `
       <div class="screen-overlay">
         <div class="panel-card" style="text-align:center;">
@@ -796,25 +1053,49 @@ export class GameUI {
             <div class="stat-box"><b>${s?.kills ?? 0}</b><span>Frauds Bonked</span></div>
             <div class="stat-box"><b>${s?.wrapsCount ?? 0}</b><span>ℤ Edge Wraps</span></div>
           </div>
+          ${dpsHtml}
 
           <div class="choice-list">
             ${isWin ? `<button class="btn teal" id="end-keep">KEEP LOOPING (∞)</button>` : ''}
             <button class="btn primary" id="end-retry">PLAY AGAIN</button>
-            <button class="btn soft" id="end-share">📋 Copy Run Card</button>
+            <div class="lvl-action-row">
+              <button class="btn soft" id="end-png">📸 Polaroid PNG</button>
+              <button class="btn soft" id="end-share">📋 Copy Text</button>
+            </div>
             <button class="btn soft" id="end-title">Title / Vault / Shop</button>
           </div>
         </div>
       </div>
     `;
     this.root.querySelector('#end-keep')?.addEventListener('click', () => this.engine.setMode('playing'));
-    this.root.querySelector('#end-retry')?.addEventListener('click', () => this.onStartRun(this.selectedMap));
+    this.root.querySelector('#end-retry')?.addEventListener('click', () => this.onStartRun(this.engine.mapId));
     this.root.querySelector('#end-title')?.addEventListener('click', () => this.engine.setMode('title'));
+    this.root.querySelector('#end-png')?.addEventListener('click', () => {
+      if (!s) return;
+      const btn = this.root.querySelector('#end-png');
+      if (btn) btn.textContent = 'Generating…';
+      void sharePolaroidRunCard(s, this.save.selectedHero).then((res) => {
+        if (btn) {
+          btn.textContent = res === 'shared' ? 'Shared! ✨' : res === 'downloaded' ? 'Saved PNG! 📸' : 'Try screenshot!';
+        }
+      });
+    });
     this.root.querySelector('#end-share')?.addEventListener('click', () => {
       if (!s) return;
       const txt = `CLUTCHWARS Mod 365 (${MAPS[s.mapId].name})\nTime: ${formatTime(s.timeSec)} | Lv ${s.level} | Loop ${s.loopNumber}\nKills: ${s.kills} | ℤ Wraps: ${s.wrapsCount} | Bonks: ${s.bonksCount}${s.devBeaten ? ' | DEV MUTED 🔇' : ''}`;
-      void navigator.clipboard?.writeText(txt);
       const btn = this.root.querySelector('#end-share');
-      if (btn) btn.textContent = 'Copied! Send it to him ✨';
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(txt)
+          .then(() => {
+            if (btn) btn.textContent = 'Copied! Send it to him ✨';
+          })
+          .catch(() => {
+            if (btn) btn.textContent = 'Clipboard blocked — screenshot!';
+          });
+      } else if (btn) {
+        btn.textContent = 'Clipboard unavailable';
+      }
     });
   }
 
@@ -879,15 +1160,15 @@ export class GameUI {
           .map((h) => {
             const m = MAPS[h.mapId];
             const dateStr = new Date(h.dateIso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-            const bossBadges = h.bossesKilled.length > 0 ? h.bossesKilled.map((b) => BOSSES[b]?.name ?? b).join(', ') : 'None';
+            const bossBadges = h.bossesKilled.length > 0 ? h.bossesKilled.map((b) => escapeHtml(BOSSES[b]?.name ?? b)).join(', ') : 'None';
             return `
               <div class="history-card">
                 <div class="history-top">
                   <div style="display:flex;align-items:center;gap:8px;">
-                    ${m?.thumbnail ? `<img class="map-thumb" style="width:32px;height:32px;border-radius:8px;" src="${m.thumbnail}" alt="${m.name}" />` : ''}
+                    ${m?.thumbnail ? `<img class="map-thumb" style="width:32px;height:32px;border-radius:8px;" src="${m.thumbnail}" alt="${escapeHtml(m.name)}" />` : ''}
                     <div>
-                      <b>${m?.name ?? h.mapId}</b>
-                      <div style="font-size:10px;font-weight:800;color:#6c567d;">${dateStr} · ${DIFFICULTIES[h.difficulty ?? 'normal'].label} · ${h.victory ? '🎆 VICTORY' : 'Run'}</div>
+                      <b>${escapeHtml(m?.name ?? h.mapId)}</b>
+                      <div style="font-size:10px;font-weight:800;color:#6c567d;">${escapeHtml(dateStr)} · ${DIFFICULTIES[h.difficulty ?? 'normal']?.label ?? 'Normal'} · ${h.victory ? '🎆 VICTORY' : 'Run'}</div>
                     </div>
                   </div>
                   <span class="stat-chip"><i class="coin-dot"></i>+${h.coinsEarned}</span>
@@ -916,7 +1197,7 @@ export class GameUI {
             ${lines
               .map(
                 (line, idx) =>
-                  `<span class="roast-chip">${line.replace(/</g, '&lt;')}${lines.length > 1 ? `<button class="roast-del" data-del-who="${who}" data-del-idx="${idx}" aria-label="Remove line">×</button>` : ''}</span>`
+                  `<span class="roast-chip">${escapeHtml(line)}${lines.length > 1 ? `<button class="roast-del" data-del-who="${who}" data-del-idx="${idx}" aria-label="Remove line">×</button>` : ''}</span>`
               )
               .join('')}
           </div>
@@ -1080,6 +1361,30 @@ export class GameUI {
             <button class="btn soft" style="width:auto;" id="sub-close">Close</button>
           </div>
           ${cards}
+          <div class="letter-card" style="background:#ecfdf5;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <b>🏅 Challenge Contracts</b>
+              <small style="font-weight:900;color:#059669">${this.save.completedChallenges.length}/${CHALLENGES.length} (+${this.save.completedChallenges.length * 2}% COINS)</small>
+            </div>
+            <div class="contract-grid">
+              ${CHALLENGES.map((ch) => {
+                const done = this.save.completedChallenges.includes(ch.id);
+                return `<div class="contract-chip ${done ? 'done' : ''}"><span>${done ? '✅' : ch.icon}</span><div><b>${ch.title}</b><small>${ch.desc}</small></div></div>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="letter-card" style="background:#fff7ed;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <b>✨ Secret Spell Codes</b>
+              <small style="font-weight:900;color:#d97706">${this.save.redeemedCodes.length}/${SECRET_CODES.length} Found</small>
+            </div>
+            <div style="font-size:11px;font-weight:700;color:#78556e;margin-top:2px;">Hint: anniversary jokes, memes &amp; favorites (e.g. MOD365).</div>
+            <div class="roast-input-row">
+              <input id="secret-code-input" type="text" maxlength="20" placeholder="Enter code..." />
+              <button class="btn soft" style="width:auto;" id="btn-redeem-code">Redeem</button>
+            </div>
+            <div id="secret-code-msg" style="font-size:11px;font-weight:800;margin-top:4px;color:#5c456e;"></div>
+          </div>
           <div class="letter-card" style="background:#f5f3ff;">
             <b>Backup / Transfer Save Code</b>
             <div class="roast-input-row">
@@ -1095,11 +1400,40 @@ export class GameUI {
       this.subScreen = null;
       this.render();
     });
+    this.root.querySelector('#btn-redeem-code')?.addEventListener('click', () => {
+      const inp = this.root.querySelector('#secret-code-input') as HTMLInputElement | null;
+      const msgEl = this.root.querySelector('#secret-code-msg') as HTMLElement | null;
+      if (!inp) return;
+      const res = redeemSecretCode(this.save, inp.value);
+      if (res.ok) {
+        this.engine.callbacks.onSound?.('jackpot');
+        inp.value = '';
+        this.render();
+        const nextMsg = this.root.querySelector('#secret-code-msg') as HTMLElement | null;
+        if (nextMsg) {
+          nextMsg.style.color = '#059669';
+          nextMsg.textContent = res.msg;
+        }
+      } else if (msgEl) {
+        msgEl.style.color = '#e11d48';
+        msgEl.textContent = res.msg;
+      }
+    });
     this.root.querySelector('#btn-export')?.addEventListener('click', () => {
       const code = exportSaveCode(this.save);
-      void navigator.clipboard?.writeText(code);
       const b = this.root.querySelector('#btn-export');
-      if (b) b.textContent = 'Copied!';
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(code)
+          .then(() => {
+            if (b) b.textContent = 'Copied!';
+          })
+          .catch(() => {
+            if (b) b.textContent = 'Blocked — copy failed';
+          });
+      } else if (b) {
+        b.textContent = 'Clipboard unavailable';
+      }
     });
     this.root.querySelector('#btn-import')?.addEventListener('click', () => {
       const code = window.prompt('Paste save backup code:');
@@ -1109,6 +1443,105 @@ export class GameUI {
         Object.assign(this.save, imported);
         this.render();
       }
+    });
+  }
+
+  private renderArcana(): void {
+    const choices = this.engine.pendingArcanaChoices;
+    const cards = choices
+      .map((id) => {
+        const a = ARCANAS[id];
+        return `<button class="choice-card arcana-card" data-arcana="${id}" style="border-color:${a.color};">
+          <div class="choice-icon" style="background:${a.color}30">${a.icon}</div>
+          <div class="choice-body">
+            <div class="choice-meta" style="color:${a.color}">STICKY-NOTE ARCANA</div>
+            <h4>${a.name}</h4>
+            <div class="choice-desc">${a.effectText}</div>
+          </div>
+        </button>`;
+      })
+      .join('');
+    this.root.innerHTML = `
+      <div class="screen-overlay">
+        <div class="panel-card" style="text-align:center;">
+          <span class="brand-pill" style="background:#eab308;color:#241430;">📝 STICKY-NOTE BLESSING</span>
+          <h2 style="font-family:'Fredoka',sans-serif;margin:6px 0 4px;">Pick 1 Arcana Rule!</h2>
+          <div class="choice-list horizontal-desktop" style="margin-top:8px;">${cards}</div>
+        </div>
+      </div>
+    `;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-arcana]').forEach((btn) => {
+      btn.onclick = () => this.engine.applyArcana(btn.dataset.arcana as ArcanaId);
+    });
+  }
+
+  private renderFinale(): void {
+    let sec = 10;
+    const awardCrown = () => {
+      this.save.finaleSeen = true;
+      this.engine.player.midnightCrown = true;
+      this.engine.callbacks.onPersist?.();
+      this.engine.callbacks.onSound?.('jackpot');
+    };
+    this.root.innerHTML = `
+      <div class="screen-overlay finale-overlay">
+        <div class="panel-card finale-card" style="text-align:center;position:relative;overflow:hidden;">
+          <div class="chest-confetti-layer" id="finale-fw"></div>
+          <span class="brand-pill" style="background:#f59e0b;">DEC 31 · 23:59:50 → 00:00:00</span>
+          <h1 class="brand-title" id="finale-count" style="font-size:52px;margin:10px 0 4px;">${sec}</h1>
+          <h2 id="finale-title" style="font-family:'Fredoka',sans-serif;margin:0 0 8px;">Wrapping Year 1…</h2>
+          <p class="brand-sub" id="finale-msg">One loop around the sun since that Teal Polo evening at Phoenix Mall.</p>
+          <div style="display:flex;gap:8px;margin-top:12px;">
+            <button class="btn soft" id="finale-skip">🎆 Skip to Midnight</button>
+            <button class="btn primary" id="finale-close" style="display:none;">Wear Midnight Crown 👑</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const fire = () => {
+      awardCrown();
+      const ct = this.root.querySelector('#finale-count');
+      const tt = this.root.querySelector('#finale-title');
+      const ms = this.root.querySelector('#finale-msg');
+      const sk = this.root.querySelector('#finale-skip') as HTMLElement | null;
+      const cl = this.root.querySelector('#finale-close') as HTMLElement | null;
+      const fw = this.root.querySelector('#finale-fw');
+      if (ct) ct.textContent = '00:00!';
+      if (tt) tt.textContent = 'Happy Anniversary!! 🎆👑';
+      if (ms) ms.textContent = 'Midnight Crown halo permanently unlocked on your hero! Here’s to Loop 2, Loop 3, and mod-365 forever. ℤ';
+      if (sk) sk.style.display = 'none';
+      if (cl) cl.style.display = 'block';
+      if (fw) {
+        const pal = ['#ff6f9c', '#fde047', '#34d399', '#8f6cff', '#38bdf8'];
+        let h = '';
+        for (let i = 0; i < 40; i++) {
+          h += `<i style="left:${4 + Math.random() * 92}%;background:${pal[i % pal.length]};animation-delay:${Math.random() * 0.4}s;"></i>`;
+        }
+        fw.innerHTML = h;
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (this.subScreen !== 'finale') {
+        window.clearInterval(timer);
+        return;
+      }
+      sec -= 1;
+      const ct = this.root.querySelector('#finale-count');
+      if (sec <= 0) {
+        window.clearInterval(timer);
+        fire();
+      } else if (ct) {
+        ct.textContent = String(sec);
+      }
+    }, 650);
+    this.root.querySelector('#finale-skip')?.addEventListener('click', () => {
+      window.clearInterval(timer);
+      fire();
+    });
+    this.root.querySelector('#finale-close')?.addEventListener('click', () => {
+      window.clearInterval(timer);
+      this.subScreen = null;
+      this.render();
     });
   }
 }
