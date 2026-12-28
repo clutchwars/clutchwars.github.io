@@ -312,13 +312,13 @@ test('Lantern Phantom spawns on Streets of Europe with 2 LIGHT altars, cones sta
   // Verify stationary bhs_cone and sideways blinking imaginary_i
   eng.enemies = [
     {
-      uid: 901, id: 'bhs_cone', x: 180, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+      uid: 901, id: 'bhs_cone', x: 180, y: 0, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
       hp: 60, maxHp: 60, radius: 18, speed: 32, damage: 10, xp: 10, coins: 2,
       flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
       charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
     },
     {
-      uid: 902, id: 'imaginary_i', x: 220, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+      uid: 902, id: 'imaginary_i', x: 220, y: 0, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
       hp: 60, maxHp: 60, radius: 16, speed: 80, damage: 10, xp: 10, coins: 2,
       flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 0.05, chargeDirX: 0, chargeDirY: 0,
       charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
@@ -500,4 +500,152 @@ test('3-minute run keeps chest modals rare, relic stacks capped, chests non-magn
   const summary = eng.buildSummary(false);
   assert.ok(summary.coinsEarned < 1000, `Expected balanced coin reward (< 1000), got ${summary.coinsEarned}`);
   assert.ok(eng.pickups.every((p) => p.kind !== 'chest' || !p.magnetized), 'Chests must never auto-magnetize');
+});
+
+test('Elevated terrain gives High-Ground +35% damage bonus and supports jumping higher off decks', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 919);
+  eng.setViewport(1280, 720);
+  eng.startRun('bhs', 919);
+  assert.ok(eng.platforms.length >= 5, 'Expected elevated platforms across arena');
+
+  const plat = eng.platforms[0]!;
+  // Stand on top of elevated deck
+  eng.player.x = plat.x;
+  eng.player.y = plat.y;
+  eng.player.groundZ = plat.height;
+  eng.player.z = plat.height;
+  eng.step(0.016, idle);
+  assert.equal(eng.player.highGround, true, 'Player standing on cliff terrace must have highGround=true');
+  assert.equal(eng.getHighGroundMult(0), 1.35, 'High ground should grant +35% damage multiplier');
+
+  // Jumping off elevated deck goes higher than flat ground jump!
+  eng.step(0.016, { ...idle, jumpPressed: true });
+  let peakZ = 0;
+  for (let i = 0; i < 35; i++) {
+    eng.step(0.016, idle);
+    if (eng.player.z > peakZ) peakZ = eng.player.z;
+  }
+  assert.ok(peakZ > plat.height + 90, `Expected high jump apex above ${plat.height + 90}, got ${peakZ}`);
+});
+
+test('Destructible pillar tips toward nearby horde and crushes enemies on impact', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 929);
+  eng.startRun('fc_road', 929);
+  const pil = eng.pillars[0]!;
+  assert.equal(pil.state, 'standing');
+
+  eng.enemies = [
+    {
+      uid: 7771, id: 'missed_homework', x: pil.x + 82, y: pil.y, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+      hp: 150, maxHp: 150, radius: 16, speed: 0, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+    {
+      uid: 7772, id: 'missed_homework', x: pil.x + 112, y: pil.y + 8, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+      hp: 150, maxHp: 150, radius: 16, speed: 0, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+  ];
+
+  eng.damagePillar(pil, pil.maxHp + 5, pil.x - 40, pil.y);
+  assert.equal(pil.state, 'falling', 'Broken pillar must enter falling state');
+  for (let i = 0; i < 40; i++) eng.step(0.02, idle);
+  assert.ok(eng.pillarCrushes >= 2, `Expected pillar to crush both enemies, got ${eng.pillarCrushes}`);
+});
+
+test('Enemies climb cliffs toward high ground, elites take cliff drop damage, and swarms stack + topple cleanly', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 939);
+  eng.startRun('bhs', 939);
+  const plat = eng.platforms[0]!;
+  // Place player high on platform
+  eng.player.x = plat.x;
+  eng.player.y = plat.y;
+  eng.player.groundZ = plat.height;
+  eng.player.z = plat.height;
+
+  // Put ground enemy right next to south wall (not ramp) -> must start climbing!
+  eng.enemies = [
+    {
+      uid: 8801, id: 'fraud_real', x: plat.x, y: plat.y + plat.h / 2 + 6, z: 0, groundZ: 0, vx: 0, vy: -80, vz: 0,
+      hp: 400, maxHp: 400, radius: 18, speed: 120, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+    // Elite perched on deck edge pushed right off -> must trigger cliffDrop damage!
+    {
+      uid: 8802, id: 'fraud_real', x: plat.x + plat.w / 2 - 4, y: plat.y, z: plat.height, groundZ: plat.height, vx: 260, vy: 0, vz: 0,
+      hp: 500, maxHp: 500, radius: 22, speed: 0, damage: 10, xp: 30, coins: 6,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: true, splitDone: false,
+    },
+  ];
+  for (let i = 0; i < 65; i++) {
+    eng.step(0.02, idle);
+    eng.player.hp = eng.player.maxHp;
+  }
+  const climber = eng.enemies.find((e) => e.uid === 8801);
+  const dropped = eng.enemies.find((e) => e.uid === 8802);
+  assert.ok(climber && (climber.climbing || climber.groundZ >= plat.height - 4), 'Expected ground enemy to climb platform wall');
+  assert.ok(dropped && dropped.hp < 500 && eng.cliffDrops >= 1, `Expected elite cliff drop damage, got cliffDrops=${eng.cliffDrops}, hp=${dropped?.hp}`);
+
+  // Test piggyback crowd-stacking & toppling cleanly (disable weapon knockback so swarm crowds tightly)
+  eng.player.weapons = [];
+  eng.player.hp = 99999;
+  eng.player.maxHp = 99999;
+  eng.player.invulnTimer = 99;
+  eng.player.x = -250;
+  eng.player.y = 200;
+  eng.player.groundZ = 0;
+  eng.player.z = 0;
+  eng.enemies = Array.from({ length: 12 }, (_, idx) => ({
+    uid: 9100 + idx, id: 'missed_homework' as const, x: -250 + (idx % 3) * 4, y: 200 + Math.floor(idx / 3) * 4, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+    hp: 900, maxHp: 900, radius: 16, speed: 95, damage: 1, xp: 5, coins: 1,
+    flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+    charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+  }));
+  let sawStack = false;
+  for (let i = 0; i < 240; i++) {
+    eng.player.invulnTimer = 99;
+    eng.step(0.02, idle);
+    if (eng.enemies.some((e) => e.stackHostUid !== undefined)) {
+      sawStack = true;
+      break;
+    }
+  }
+  assert.ok(sawStack, 'Expected dense swarm to form piggyback stacks');
+  assert.ok(eng.enemies.every((e) => Number.isFinite(e.x) && Number.isFinite(e.y) && Number.isFinite(e.z)), 'Zero NaN in stacked enemies');
+});
+
+test('APEX SLAM ultimate launches high, shatters pillars, knocks back swarms, and resets charge', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 949);
+  eng.startRun('phoenix_mall', 949);
+  eng.player.ultCharge = 100;
+  eng.player.weapons = []; // isolate ult damage cleanly
+  const pil = eng.pillars[0]!;
+  eng.player.x = pil.x - 45;
+  eng.player.y = pil.y;
+  eng.enemies = [
+    {
+      uid: 9501, id: 'missed_homework', x: eng.player.x + 80, y: eng.player.y, z: 0, groundZ: 0, vx: 0, vy: 0, vz: 0,
+      hp: 400, maxHp: 400, radius: 16, speed: 0, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+  ];
+  eng.step(0.016, { ...idle, ultPressed: true });
+  assert.equal(eng.player.ultActiveAir, true, 'ULT should launch player airborne');
+  assert.ok(eng.player.ultCharge < 1, 'ULT charge must reset on cast');
+  assert.equal(eng.ultsCast, 1);
+
+  for (let i = 0; i < 80; i++) eng.step(0.02, idle);
+  assert.equal(eng.player.ultActiveAir, false, 'Player should have slammed back down');
+  assert.ok(pil.state !== 'standing', 'APEX SLAM must shatter nearby destructible pillar');
+  const hit = eng.enemies.find((e) => e.uid === 9501);
+  assert.ok(!hit || hit.hp < 400, 'APEX SLAM must damage nearby enemies');
 });

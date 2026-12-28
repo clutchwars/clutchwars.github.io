@@ -23,6 +23,8 @@ import type {
   MapId,
   Particle,
   PickupEntity,
+  PillarEntity,
+  PlatformEntity,
   PlayerState,
   ProjectileEntity,
   Rarity,
@@ -158,11 +160,19 @@ export class GameEngine {
   pickups: PickupEntity[] = [];
   shrines: ShrineEntity[] = [];
   props: ZoneProp[] = [];
+  platforms: PlatformEntity[] = [];
+  pillars: PillarEntity[] = [];
   telegraphs: TelegraphZone[] = [];
   arcs: LightningArc[] = [];
   particles: Particle[] = [];
   floats: FloatingText[] = [];
   toasts: HudToast[] = [];
+  pillarRespawnTimer = 28;
+  cliffDrops = 0;
+  pillarCrushes = 0;
+  ultsCast = 0;
+  ultLaunchStartZ = 0;
+  private bonkStartZ = 0;
 
   currentChoices: UpgradeChoice[] = [];
   pickedChoiceIndices: number[] = [];
@@ -185,8 +195,10 @@ export class GameEngine {
     this.callbacks = callbacks;
     this.rng = new SeededRng(seed);
     this.player = this.createPlayer();
+    this.generatePlatforms();
     this.generateProps();
     this.spawnInitialShrines();
+    this.generatePillars();
   }
 
   setViewport(w: number, h: number): void {
@@ -236,17 +248,27 @@ export class GameEngine {
     this.pickups = [];
     this.shrines = [];
     this.props = [];
+    this.platforms = [];
+    this.pillars = [];
     this.telegraphs = [];
     this.arcs = [];
     this.particles = [];
     this.floats = [];
     this.toasts = [];
+    this.pillarRespawnTimer = 28;
+    this.cliffDrops = 0;
+    this.pillarCrushes = 0;
+    this.ultsCast = 0;
+    this.ultLaunchStartZ = 0;
+    this.bonkStartZ = 0;
 
     this.player = this.createPlayer();
     this.camX = this.player.x;
     this.camY = this.player.y;
+    this.generatePlatforms();
     this.generateProps();
     this.spawnInitialShrines();
+    this.generatePillars();
     this.spawnInitialWave();
     this.pushToast(`${MAPS[mapId].name} · Loop 0`, MAPS[mapId].accent, '✨');
     this.setMode('playing');
@@ -259,6 +281,7 @@ export class GameEngine {
       x: 0,
       y: 0,
       z: 0,
+      groundZ: 0,
       vx: 0,
       vy: 0,
       vz: 0,
@@ -286,6 +309,9 @@ export class GameEngine {
       jumpBuffer: 0,
       coyoteTimer: 0.1,
       staticCharge: 0,
+      ultCharge: 35,
+      ultActiveAir: false,
+      highGround: false,
       squash: 1,
       flashTimer: 0,
       weapons: [{ id: 'chafa_clutch', level: 1, timer: 0.2, phase: 0 }],
@@ -313,6 +339,717 @@ export class GameEngine {
   setMode(mode: GameMode): void {
     this.mode = mode;
     this.callbacks.onModeChange?.(mode);
+  }
+
+  private generatePlatforms(): void {
+    const addPlat = (cfg: Omit<PlatformEntity, 'uid'>) => {
+      this.platforms.push({ uid: this.uidSeq++, ...cfg });
+    };
+    const addJumpPad = (x: number, y: number, color = '#ffd166') => {
+      this.props.push({
+        uid: this.uidSeq++,
+        kind: 'jump_pad',
+        x,
+        y,
+        w: 62,
+        h: 62,
+        radius: 31,
+        color,
+        cooldown: 0,
+      });
+    };
+
+    switch (this.mapId) {
+      case 'bhs': {
+        // ---- BALEWADI HIGH STREET: Elevated Metro Strip, Brewery Cafe & 3-Story Nightclub Tower ----
+        // Starter 2-story Craft Brewery Cafe (east edge clear, Floor 2 perched cleanly northwest!)
+        addPlat({
+          x: 330, y: -45, w: 286, h: 146, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: 68, rampWidth: 84,
+          topColor: '#f4ebff', sideColor: '#9e84b8', trimColor: '#fff7ed', awningColor: '#ff7aa8', label: 'BREWERY DECK ▲',
+        });
+        addPlat({
+          x: 274, y: -74, w: 144, h: 90, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          rampSide: 'south', rampFromZ: 50, rampOffsetX: 0, rampWidth: 64,
+          topColor: '#fff3e6', sideColor: '#c988a5', trimColor: '#fde68a', awningColor: '#ff7aa8', label: 'ROOFTOP BAR ▲',
+        });
+        addJumpPad(142, 46, '#ffd166');
+
+        // Northwest: Long Elevated Metro Station Platform + Ticketing Kiosk
+        addPlat({
+          x: -445, y: -275, w: 420, h: 88, height: 66, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -120, rampWidth: 82,
+          topColor: '#ede9fe', sideColor: '#7e5ea6', trimColor: '#ddd6fe', awningColor: '#a855f7', label: 'METRO LINE 3 ▲',
+        });
+        addPlat({
+          x: -175, y: -275, w: 132, h: 108, height: 42, baseZ: 0, tier: 1, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 70,
+          topColor: '#faf5ff', sideColor: '#a78bfa', trimColor: '#fff7ed', label: 'CONCOURSE',
+        });
+
+        // Southeast: 3-Story Stepped Rooftop Nightclub Tower (0 -> 52 -> 104 -> 154!)
+        addPlat({
+          x: 470, y: 390, w: 330, h: 168, height: 52, baseZ: 0, tier: 1, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -92, rampWidth: 88,
+          topColor: '#f3e8ff', sideColor: '#8f72b0', trimColor: '#fff7ed', label: 'STREET LEVEL ▲',
+        });
+        addPlat({
+          x: 520, y: 362, w: 214, h: 118, height: 104, baseZ: 52, tier: 2, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 52, rampOffsetX: -36, rampWidth: 70,
+          topColor: '#fce7f3', sideColor: '#be6c9a', trimColor: '#fde68a', awningColor: '#f43f5e', label: '2F · LOUNGE',
+        });
+        addPlat({
+          x: 572, y: 338, w: 126, h: 82, height: 154, baseZ: 104, tier: 3, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 104, rampOffsetX: 0, rampWidth: 58,
+          topColor: '#fffbeb', sideColor: '#9e84b8', trimColor: '#fbbf24', label: '3F · SKY CLUB ★',
+        });
+
+        // South Food-Stall Strip + Two Tiny Parkour Kiosks
+        addPlat({
+          x: -210, y: 465, w: 340, h: 98, height: 58, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 86,
+          topColor: '#fff1f2', sideColor: '#b57b98', trimColor: '#fff7ed', awningColor: '#fb7185', label: 'FOOD STALL ROW ▲',
+        });
+        addPlat({
+          x: -510, y: 420, w: 112, h: 86, height: 34, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 56,
+          topColor: '#fff7ed', sideColor: '#c08497', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'BHS KIOSK',
+        });
+        addPlat({
+          x: -60, y: -575, w: 116, h: 88, height: 38, baseZ: 0, tier: 1, style: 'sky_terrace',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 58,
+          topColor: '#fef3c7', sideColor: '#b08968', trimColor: '#fde68a', label: 'POP-UP KIOSK',
+        });
+        break;
+      }
+
+      case 'osho_garden': {
+        // ---- OSHO TEERTH PARK: Bamboo Footbridges, Stepping Stones & 3-Story Zen Pagoda ----
+        // Southeast cozy raised wooden slab (leaves central lily-pad stream wide open!)
+        addPlat({
+          x: 310, y: 120, w: 230, h: 128, height: 46, baseZ: 0, tier: 1, style: 'bamboo_deck',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 78,
+          topColor: '#eef4d6', sideColor: '#7c9460', trimColor: '#fef9c3', awningColor: '#65a30d', label: 'BAMBOO DECK ▲',
+        });
+        addJumpPad(150, 110, '#84cc16');
+
+        // Left & Right twin arched footbridges spanning the garden paths
+        addPlat({
+          x: -440, y: -35, w: 300, h: 82, height: 54, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -70, rampWidth: 74,
+          topColor: '#f5e4c3', sideColor: '#9c754d', trimColor: '#fef08a', awningColor: '#84cc16', label: 'STREAM BRIDGE ▲',
+        });
+        addPlat({
+          x: 420, y: -195, w: 270, h: 78, height: 58, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 72,
+          topColor: '#f3e5c5', sideColor: '#94704c', trimColor: '#fef08a', awningColor: '#65a30d', label: 'LOTUS BRIDGE ▲',
+        });
+
+        // Northeast Grand 3-Story Bamboo Pagoda Sanctuary (0 -> 48 -> 98 -> 148!)
+        addPlat({
+          x: 480, y: -495, w: 336, h: 168, height: 48, baseZ: 0, tier: 1, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -88, rampWidth: 88,
+          topColor: '#e9f2d5', sideColor: '#6f8556', trimColor: '#fef9c3', label: 'STONE GARDEN ▲',
+        });
+        addPlat({
+          x: 480, y: -522, w: 224, h: 120, height: 98, baseZ: 48, tier: 2, style: 'bamboo_deck',
+          rampSide: 'south', rampFromZ: 48, rampOffsetX: -32, rampWidth: 68,
+          topColor: '#f6e7c4', sideColor: '#9c754d', trimColor: '#fde68a', awningColor: '#65a30d', label: '2F · PAGODA',
+        });
+        addPlat({
+          x: 480, y: -544, w: 124, h: 80, height: 148, baseZ: 98, tier: 3, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 98, rampOffsetX: 0, rampWidth: 58,
+          topColor: '#fffbeb', sideColor: '#8d6c45', trimColor: '#fbbf24', label: '3F · SANCTUM ★',
+        });
+
+        // South Stepped Meditation Amphitheater (wide low base + twin bamboo ledges)
+        addPlat({
+          x: -45, y: 495, w: 420, h: 118, height: 38, baseZ: 0, tier: 1, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 96,
+          topColor: '#ecf3d6', sideColor: '#788e5e', trimColor: '#fef9c3', label: 'AMPHITHEATER ▲',
+        });
+        addPlat({
+          x: -185, y: 472, w: 132, h: 84, height: 78, baseZ: 38, tier: 2, style: 'bamboo_deck',
+          rampSide: 'south', rampFromZ: 38, rampWidth: 58,
+          topColor: '#f6e7c4', sideColor: '#9c754d', trimColor: '#fde68a', label: 'MEDITATION ▲',
+        });
+
+        // Parkour Stepping Stones across the mossy meadow (clear of MASKAWALA shrine)!
+        for (const st of [
+          { x: -425, y: 345, h: 32, lbl: 'STONE 1' },
+          { x: -270, y: 405, h: 48, lbl: 'STONE 2' },
+          { x: -105, y: 345, h: 36, lbl: 'STONE 3' },
+        ]) {
+          addPlat({
+            x: st.x, y: st.y, w: 104, h: 82, height: st.h, baseZ: 0, tier: 1, style: 'stone_plaza',
+            rampSide: 'none',
+            topColor: '#f1f5e6', sideColor: '#7d8f70', trimColor: '#d9f99d', label: st.lbl,
+          });
+        }
+        break;
+      }
+
+      case 'fc_road': {
+        // ---- FC ROAD & CAMPUS: Open Boulevard, West 3-Story Clocktower, East Bookshop Row & South Skywalk ----
+        // East Starter 2-Story Corner Bookshop & Cafe (keeps FC Road center wide open!)
+        addPlat({
+          x: 375, y: -15, w: 268, h: 162, height: 50, baseZ: 0, tier: 1, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -54, rampWidth: 80,
+          topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'BOOKSHOP ROW ▲',
+        });
+        addPlat({
+          x: 424, y: -48, w: 146, h: 98, height: 102, baseZ: 50, tier: 2, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 50, rampOffsetX: 0, rampWidth: 64,
+          topColor: '#fff3e6', sideColor: '#9d6b53', trimColor: '#fde68a', awningColor: '#e15b64', label: 'BOOK LOFT ▲',
+        });
+        addJumpPad(195, 58, '#34d399');
+
+        // East Side Short Juice/Chaat Kiosk joined below Bookshop Row
+        addPlat({
+          x: 410, y: 270, w: 132, h: 96, height: 38, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 62,
+          topColor: '#fef3c7', sideColor: '#c08462', trimColor: '#fffbeb', awningColor: '#f59e0b', label: 'CHAAT STALL',
+        });
+
+        // West Side: Long Brick College Veranda Arcade
+        addPlat({
+          x: -435, y: 145, w: 168, h: 310, height: 54, baseZ: 0, tier: 1, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 80,
+          topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'WEST ARCADE ▲',
+        });
+
+        // Northwest: Hero 3-Story Gothic Campus Clocktower Library (0 -> 50 -> 102 -> 156!)
+        addPlat({
+          x: -475, y: -320, w: 344, h: 170, height: 50, baseZ: 0, tier: 1, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: 88, rampWidth: 86,
+          topColor: '#f7e9d8', sideColor: '#a86f50', trimColor: '#fffbeb', label: 'CAMPUS QUAD ▲',
+        });
+        addPlat({
+          x: -512, y: -348, w: 220, h: 122, height: 102, baseZ: 50, tier: 2, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 50, rampOffsetX: 38, rampWidth: 68,
+          topColor: '#f3e5f5', sideColor: '#8d6452', trimColor: '#fde68a', label: '2F · LIBRARY',
+        });
+        addPlat({
+          x: -548, y: -372, w: 124, h: 82, height: 156, baseZ: 102, tier: 3, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 102, rampOffsetX: 0, rampWidth: 58,
+          topColor: '#fffbeb', sideColor: '#9b5c42', trimColor: '#fbbf24', label: '3F · BELFRY ★',
+        });
+
+        // South: Wide Pedestrian Skywalk bridging BOTH sides of FC Road!
+        addPlat({
+          x: -280, y: 540, w: 150, h: 112, height: 42, baseZ: 0, tier: 1, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 70,
+          topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'WEST STAIR',
+        });
+        addPlat({
+          x: 0, y: 540, w: 430, h: 82, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'none',
+          topColor: '#f7ebd9', sideColor: '#9d6b53', trimColor: '#fde68a', awningColor: '#1f9e7a', label: 'FC SKYWALK',
+        });
+        addPlat({
+          x: 280, y: 540, w: 150, h: 112, height: 42, baseZ: 0, tier: 1, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 70,
+          topColor: '#faefe1', sideColor: '#b67d5b', trimColor: '#fffbeb', label: 'EAST STAIR',
+        });
+        break;
+      }
+
+      case 'streets_of_europe': {
+        // ---- STREETS OF EUROPE: Symmetrical Fountain Courtyard, North Belltower & Corner Balconies ----
+        // Central fountain stays 100% open & unobstructed!
+        // East Starter 2-Story Terracotta Balcony
+        addPlat({
+          x: 375, y: 0, w: 224, h: 184, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 78,
+          topColor: '#fdf1e2', sideColor: '#bf7956', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'EAST BALCONY ▲',
+        });
+        addPlat({
+          x: 416, y: -32, w: 128, h: 98, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          rampSide: 'south', rampFromZ: 50, rampWidth: 58,
+          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', label: 'TERRACE ▲',
+        });
+        addJumpPad(190, 40, '#fb7185');
+
+        // West Symmetrical Balcony Wing
+        addPlat({
+          x: -375, y: 0, w: 224, h: 184, height: 50, baseZ: 0, tier: 1, style: 'cafe_awning',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 78,
+          topColor: '#fdf1e2', sideColor: '#bf7956', trimColor: '#fde68a', awningColor: '#fb7185', label: 'WEST BALCONY ▲',
+        });
+        addPlat({
+          x: -416, y: -32, w: 128, h: 98, height: 100, baseZ: 50, tier: 2, style: 'sky_terrace',
+          rampSide: 'south', rampFromZ: 50, rampWidth: 58,
+          topColor: '#fef3c7', sideColor: '#b45309', trimColor: '#fde68a', label: 'LOGGIA ▲',
+        });
+
+        // North Centered 3-Story Italianate Belltower (Campanile!) straight north of the fountain
+        addPlat({
+          x: 0, y: -475, w: 344, h: 162, height: 50, baseZ: 0, tier: 1, style: 'stone_plaza',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -88, rampWidth: 88,
+          topColor: '#fdf1e2', sideColor: '#b97856', trimColor: '#fde68a', label: 'PIAZZA BASE ▲',
+        });
+        addPlat({
+          x: 0, y: -502, w: 214, h: 114, height: 100, baseZ: 50, tier: 2, style: 'brick_veranda',
+          rampSide: 'south', rampFromZ: 50, rampOffsetX: 34, rampWidth: 68,
+          topColor: '#fef3c7', sideColor: '#a8643a', trimColor: '#fde68a', label: '2F · GALLERY',
+        });
+        addPlat({
+          x: 0, y: -524, w: 122, h: 80, height: 152, baseZ: 100, tier: 3, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 100, rampWidth: 58,
+          topColor: '#fffbeb', sideColor: '#b45309', trimColor: '#fbbf24', label: '3F · BELLTOWER ★',
+        });
+
+        // South Grand Romanesque Archway Arcade Bridge
+        addPlat({
+          x: 0, y: 470, w: 460, h: 88, height: 60, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 96,
+          topColor: '#fdf1e2', sideColor: '#b45309', trimColor: '#fde68a', awningColor: '#f59e0b', label: 'ARCH ARCADE ▲',
+        });
+
+        // 4 Petite Corner Flower Balconies symmetrically framing the square!
+        for (const c of [
+          { x: -535, y: -420 }, { x: 535, y: -420 },
+          { x: -535, y: 430 }, { x: 535, y: 430 },
+        ]) {
+          addPlat({
+            x: c.x, y: c.y, w: 124, h: 98, height: 64, baseZ: 0, tier: 1, style: 'sky_terrace',
+            rampSide: 'south', rampFromZ: 0, rampWidth: 60,
+            topColor: '#fff7ed', sideColor: '#c17d5a', trimColor: '#fde68a', label: 'BALCONY',
+          });
+        }
+        break;
+      }
+
+      case 'phoenix_mall': {
+        // ---- PHOENIX MARKETCITY: Symmetrical Glass Atrium, Cross-Catwalks & 3-Story Food Court Dome ----
+        // Keep central lotus medallion gleaming and unobstructed!
+        // East Starter 2-Story Atrium Wing
+        addPlat({
+          x: 415, y: -15, w: 210, h: 250, height: 50, baseZ: 0, tier: 1, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 82,
+          topColor: '#e7f8fa', sideColor: '#56939d', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'EAST ATRIUM ▲',
+        });
+        addPlat({
+          x: 425, y: -55, w: 146, h: 112, height: 102, baseZ: 50, tier: 2, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 50, rampWidth: 64,
+          topColor: '#f8fafc', sideColor: '#64748b', trimColor: '#fde68a', label: 'MEZZANINE ▲',
+        });
+        addJumpPad(215, 25, '#fde047');
+
+        // West Parallel Glass Wing
+        addPlat({
+          x: -415, y: -15, w: 210, h: 250, height: 50, baseZ: 0, tier: 1, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 82,
+          topColor: '#e7f8fa', sideColor: '#56939d', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'WEST ATRIUM ▲',
+        });
+        addPlat({
+          x: -425, y: -55, w: 146, h: 112, height: 102, baseZ: 50, tier: 2, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 50, rampWidth: 64,
+          topColor: '#f8fafc', sideColor: '#64748b', trimColor: '#fde68a', label: 'BOUTIQUE ▲',
+        });
+
+        // Twin Long Glass Catwalk Skybridges North & South connecting West <-> East!
+        addPlat({
+          x: 0, y: -440, w: 480, h: 86, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 90,
+          topColor: '#e0f2fe', sideColor: '#0e7490', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'NORTH CATWALK ▲',
+        });
+        addPlat({
+          x: 0, y: 455, w: 480, h: 86, height: 64, baseZ: 0, tier: 1, style: 'bridge',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 90,
+          topColor: '#e0f2fe', sideColor: '#0e7490', trimColor: '#fde68a', awningColor: '#06b6d4', label: 'SOUTH CATWALK ▲',
+        });
+
+        // Northeast 3-Story Food Court & Cinema Skylight Dome (0 -> 52 -> 104 -> 156!)
+        addPlat({
+          x: 470, y: -460, w: 320, h: 158, height: 52, baseZ: 0, tier: 1, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 0, rampOffsetX: -84, rampWidth: 84,
+          topColor: '#e7f8fa', sideColor: '#4c828c', trimColor: '#fde68a', label: 'FOOD COURT ▲',
+        });
+        addPlat({
+          x: 505, y: -488, w: 210, h: 112, height: 104, baseZ: 52, tier: 2, style: 'glass_atrium',
+          rampSide: 'south', rampFromZ: 52, rampOffsetX: -28, rampWidth: 66,
+          topColor: '#f8fafc', sideColor: '#566d7e', trimColor: '#fde68a', label: '2F · CINEMA',
+        });
+        addPlat({
+          x: 540, y: -512, w: 126, h: 82, height: 156, baseZ: 104, tier: 3, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 104, rampWidth: 58,
+          topColor: '#fffbeb', sideColor: '#0e7490', trimColor: '#fbbf24', label: '3F · SKYLIGHT ★',
+        });
+
+        // Northwest Sleek Glass Elevator Lookout Tower
+        addPlat({
+          x: -490, y: -455, w: 170, h: 132, height: 84, baseZ: 0, tier: 2, style: 'step_tower',
+          rampSide: 'south', rampFromZ: 0, rampWidth: 72,
+          topColor: '#f0fdfa', sideColor: '#0e7490', trimColor: '#fbbf24', label: 'GLASS TOWER ▲',
+        });
+        break;
+      }
+    }
+  }
+
+  private generatePillars(): void {
+    const theme: Record<MapId, { col: string; cap: string; acc: string }> = {
+      bhs: { col: '#e9d5ff', cap: '#faf5ff', acc: '#a855f7' },
+      osho_garden: { col: '#eab308', cap: '#fef08a', acc: '#65a30d' },
+      fc_road: { col: '#f5d0b5', cap: '#fff7ed', acc: '#c2410c' },
+      streets_of_europe: { col: '#fde68a', cap: '#fffbeb', acc: '#d97706' },
+      phoenix_mall: { col: '#cffafe', cap: '#f0fdfa', acc: '#0e7490' },
+    };
+    const th = theme[this.mapId];
+    const spawnPillar = (x: number, y: number): void => {
+      const maxHp = Math.round(90 * Math.pow(this.difficultyMult, 0.45));
+      this.pillars.push({
+        uid: this.uidSeq++,
+        x,
+        y,
+        radius: 23,
+        height: 82,
+        hp: maxHp,
+        maxHp,
+        flash: 0,
+        wobble: 0,
+        color: th.col,
+        capColor: th.cap,
+        accentColor: th.acc,
+        state: 'standing',
+        fallTimer: 0,
+        fallDuration: 0.36,
+        fallAngle: 0,
+        fallLength: 152,
+        fadeTimer: 0.65,
+      });
+    };
+
+    // One juicy smashable pillar right near spawn!
+    spawnPillar(-155, -80);
+
+    for (let i = 0; i < 6; i++) {
+      for (let attempt = 0; attempt < 26; attempt++) {
+        const x = this.rng.range(-HALF_WORLD + 220, HALF_WORLD - 220);
+        const y = this.rng.range(-HALF_WORLD + 220, HALF_WORLD - 220);
+        if (Math.hypot(x, y) < 220) continue;
+        if (this.platforms.some((pl) => Math.abs(x - pl.x) < pl.w / 2 + 54 && Math.abs(y - pl.y) < pl.h / 2 + 64)) continue;
+        if (this.shrines.some((s) => Math.hypot(x - s.x, y - s.y) < s.radius + 64)) continue;
+        if (this.props.some((pr) => pr.kind === 'jump_pad' && Math.hypot(x - pr.x, y - pr.y) < pr.radius + 48)) continue;
+        if (this.pillars.some((pi) => Math.hypot(x - pi.x, y - pi.y) < 190)) continue;
+        spawnPillar(x, y);
+        break;
+      }
+    }
+  }
+
+  getPlatformAt(x: number, y: number): PlatformEntity | null {
+    let best: PlatformEntity | null = null;
+    for (const pl of this.platforms) {
+      if (Math.abs(x - pl.x) <= pl.w / 2 && Math.abs(y - pl.y) <= pl.h / 2) {
+        if (!best || pl.height > best.height) best = pl;
+      }
+    }
+    return best;
+  }
+
+  getRampHeightAt(x: number, y: number, pl: PlatformEntity): number | null {
+    if (pl.rampSide === 'none') return null;
+    const baseZ = pl.rampFromZ ?? pl.baseZ ?? 0;
+    const deltaH = Math.max(1, pl.height - baseZ);
+    const rampLen = 46;
+    if (pl.rampSide === 'south') {
+      const cx = pl.x + (pl.rampOffsetX ?? 0);
+      const halfSpan = (pl.rampWidth ?? pl.w * 0.52) / 2;
+      if (Math.abs(x - cx) <= halfSpan && y >= pl.y + pl.h / 2 - 4 && y <= pl.y + pl.h / 2 + rampLen) {
+        const t = 1 - (y - (pl.y + pl.h / 2 - 4)) / (rampLen + 4);
+        return baseZ + Math.max(0, Math.min(1, t)) * deltaH;
+      }
+    } else if (pl.rampSide === 'west') {
+      const halfSpan = pl.h * 0.3;
+      if (Math.abs(y - pl.y) <= halfSpan && x <= pl.x - pl.w / 2 + 4 && x >= pl.x - pl.w / 2 - rampLen) {
+        const t = 1 - (pl.x - pl.w / 2 + 4 - x) / (rampLen + 4);
+        return baseZ + Math.max(0, Math.min(1, t)) * deltaH;
+      }
+    } else if (pl.rampSide === 'east') {
+      const halfSpan = pl.h * 0.3;
+      if (Math.abs(y - pl.y) <= halfSpan && x >= pl.x + pl.w / 2 - 4 && x <= pl.x + pl.w / 2 + rampLen) {
+        const t = 1 - (x - (pl.x + pl.w / 2 - 4)) / (rampLen + 4);
+        return baseZ + Math.max(0, Math.min(1, t)) * deltaH;
+      }
+    }
+    return null;
+  }
+
+  getGroundHeightAt(x: number, y: number): number {
+    let h = 0;
+    for (const pl of this.platforms) {
+      if (Math.abs(x - pl.x) <= pl.w / 2 && Math.abs(y - pl.y) <= pl.h / 2) {
+        if (pl.height > h) h = pl.height;
+      } else {
+        const rh = this.getRampHeightAt(x, y, pl);
+        if (rh !== null && rh > h) h = rh;
+      }
+    }
+    return h;
+  }
+
+  getHighGroundMult(targetZ: number): number {
+    const diff = this.player.z - targetZ;
+    if (diff >= 120) return 1.55; // 3rd-story penthouse / sky drop bonus!
+    if (diff >= 34) return 1.35;
+    return 1;
+  }
+
+  addUltCharge(amount: number): void {
+    const p = this.player;
+    const wasReady = p.ultCharge >= 100;
+    p.ultCharge = Math.min(100, p.ultCharge + amount);
+    if (!wasReady && p.ultCharge >= 100) {
+      this.callbacks.onSound?.('levelup');
+      this.pushToast('APEX SLAM READY! Press E / ULT! ⚡', '#f59e0b', '🌠');
+    }
+  }
+
+  triggerUltimate(): boolean {
+    const p = this.player;
+    if (p.ultCharge < 100 || p.ultActiveAir || this.mode !== 'playing') return false;
+    p.ultCharge = 0;
+    p.ultActiveAir = true;
+    p.slamming = false;
+    p.invulnTimer = Math.max(p.invulnTimer, 1.85);
+    this.ultLaunchStartZ = p.z;
+    p.vz = this.getJumpVel() * 1.55;
+    p.squash = 1.6;
+    this.ultsCast += 1;
+    this.shake = Math.max(this.shake, 7);
+    this.callbacks.onSound?.('synergy');
+    this.callbacks.onSound?.('jump');
+    this.burstParticles(p.x, p.y, p.z + 10, '#fbbf24', 18, 'star', 240);
+    this.addFloat(p.x, p.y, p.z + 42, 'SKY DROP!!', '#f59e0b', 20, true);
+    this.pushToast('Steer mid-air · Space to fast-slam!', '#f59e0b', '🌠');
+    return true;
+  }
+
+  private performApexSlam(): void {
+    const p = this.player;
+    const dropBonus = Math.min(0.45, Math.max(0, (this.ultLaunchStartZ + 180) / 560));
+    const radius = 270 * (1 + dropBonus * 0.4) * this.getAreaMult();
+    const dmg = 150 * this.getDamageMult() * (1 + dropBonus);
+    p.ultActiveAir = false;
+    p.invulnTimer = Math.max(p.invulnTimer, 0.55);
+    p.squash = 0.52;
+    p.bonks += 1;
+
+    this.shake = 18;
+    this.hitstop = 0.085;
+    this.screenFlash = 0.62;
+    this.screenFlashColor = '#fef08a';
+    this.callbacks.onSound?.('bonk_heavy');
+    this.callbacks.onSound?.('zap');
+
+    this.addParticle({ x: p.x, y: p.y, z: p.groundZ + 4, vx: 0, vy: 0, vz: 0, size: radius, color: '#f59e0b', life: 0.42, maxLife: 0.42, shape: 'ring', rot: 0, rotSpeed: 0 });
+    this.addParticle({ x: p.x, y: p.y, z: p.groundZ + 6, vx: 0, vy: 0, vz: 0, size: radius * 0.68, color: '#ff4d8d', life: 0.34, maxLife: 0.34, shape: 'ring', rot: 0, rotSpeed: 0 });
+    this.burstParticles(p.x, p.y, p.groundZ + 12, '#fde047', 30, 'confetti', 340);
+    this.burstParticles(p.x, p.y, p.groundZ + 6, '#f472b6', 18, 'star', 260);
+    this.addFloat(p.x, p.y, p.groundZ + 58, 'APEX SLAM!!', '#e11d48', 25, true);
+
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - p.x, e.y - p.y);
+      if (d <= radius + e.radius) {
+        const dx = (e.x - p.x) / (d || 1);
+        const dy = (e.y - p.y) / (d || 1);
+        this.damageEnemy(e, dmg, dx, dy, 540 * this.getKnockbackMult(), true);
+        e.stunTimer = Math.max(e.stunTimer, 0.9);
+        e.vz = Math.max(e.vz, 220);
+        this.toppleStackFrom(e.uid);
+      }
+    }
+    for (const b of this.bosses) {
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      if (d <= radius + b.radius) {
+        this.damageBoss(b, dmg * 1.3, true);
+      }
+    }
+    // Cascade shatter nearby destructible pillars so they fall into swarms!
+    for (const pil of this.pillars) {
+      if (pil.state === 'standing' && Math.hypot(pil.x - p.x, pil.y - p.y) <= radius * 0.95) {
+        this.damagePillar(pil, pil.maxHp + 10, p.x, p.y);
+      }
+    }
+  }
+
+  damagePillar(pil: PillarEntity, dmg: number, fromX: number, fromY: number): void {
+    if (pil.state !== 'standing') return;
+    pil.hp -= dmg;
+    pil.flash = 0.12;
+    pil.wobble = 0.28;
+    this.burstParticles(pil.x, pil.y, pil.height * 0.5, pil.capColor, 5, 'square', 110);
+    if (pil.hp > 0) return;
+
+    // Pick fall direction toward densest nearby enemy cluster!
+    let bestAng = Math.atan2(pil.y - fromY, pil.x - fromX);
+    let bestScore = 0;
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - pil.x, e.y - pil.y);
+      if (d < 220 && d > 12) {
+        const ang = Math.atan2(e.y - pil.y, e.x - pil.x);
+        const score = this.enemies.reduce((s, o) => {
+          const od = Math.hypot(o.x - pil.x, o.y - pil.y);
+          if (od > 200 || od < 8) return s;
+          const da = Math.abs(Math.atan2(Math.sin(Math.atan2(o.y - pil.y, o.x - pil.x) - ang), Math.cos(Math.atan2(o.y - pil.y, o.x - pil.x) - ang)));
+          return da < 0.65 ? s + 1 : s;
+        }, 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestAng = ang;
+        }
+      }
+    }
+    pil.state = 'falling';
+    pil.fallTimer = pil.fallDuration;
+    pil.fallAngle = bestAng;
+    this.callbacks.onSound?.('clack');
+    this.addFloat(pil.x, pil.y, pil.height + 10, 'TIMBER!!', '#d97706', 16, true);
+  }
+
+  private detonatePillarCrush(pil: PillarEntity): void {
+    const dirX = Math.cos(pil.fallAngle);
+    const dirY = Math.sin(pil.fallAngle);
+    const len = pil.fallLength;
+    const width = 48;
+    const crushDmg = Math.round(215 * Math.pow(this.difficultyMult, 0.95));
+    let crushed = 0;
+
+    this.shake = Math.max(this.shake, 13);
+    this.hitstop = Math.max(this.hitstop, 0.045);
+    this.callbacks.onSound?.('bonk_heavy');
+
+    for (let t = 0.25; t <= 1; t += 0.25) {
+      const ix = pil.x + dirX * len * t;
+      const iy = pil.y + dirY * len * t;
+      this.burstParticles(ix, iy, 10, pil.color, 7, 'square', 190);
+      this.addParticle({ x: ix, y: iy, z: 4, vx: 0, vy: 0, vz: 0, size: 52, color: pil.accentColor, life: 0.3, maxLife: 0.3, shape: 'ring', rot: 0, rotSpeed: 0 });
+    }
+
+    for (const e of this.enemies) {
+      const rx = e.x - pil.x;
+      const ry = e.y - pil.y;
+      const proj = rx * dirX + ry * dirY;
+      const perp = Math.abs(-rx * dirY + ry * dirX);
+      if (proj >= -16 && proj <= len + e.radius && perp <= width + e.radius) {
+        crushed += 1;
+        this.damageEnemy(e, crushDmg, dirX, dirY, 420, true);
+        e.stunTimer = Math.max(e.stunTimer, 1.1);
+        e.vz = Math.max(e.vz, 175);
+        this.toppleStackFrom(e.uid);
+      }
+    }
+    for (const b of this.bosses) {
+      const rx = b.x - pil.x;
+      const ry = b.y - pil.y;
+      const proj = rx * dirX + ry * dirY;
+      const perp = Math.abs(-rx * dirY + ry * dirX);
+      if (proj >= -16 && proj <= len + b.radius && perp <= width + b.radius) {
+        this.damageBoss(b, crushDmg * 1.1, true);
+      }
+    }
+
+    const tx = pil.x + dirX * len * 0.6;
+    const ty = pil.y + dirY * len * 0.6;
+    if (crushed > 0) {
+      this.pillarCrushes += crushed;
+      this.addUltCharge(Math.min(20, 6 + crushed * 3));
+      this.addFloat(tx, ty, 38, `CRUSHED ×${crushed}!`, '#e11d48', 19, true);
+      if (crushed >= 2) this.spawnPickup('coin', tx, ty, 6, '#facc15');
+    } else {
+      this.addFloat(tx, ty, 28, 'SMASH!', '#92400e', 14, false);
+    }
+  }
+
+  private updatePillars(dt: number): void {
+    const kept: PillarEntity[] = [];
+    for (const pil of this.pillars) {
+      pil.flash = Math.max(0, pil.flash - dt);
+      pil.wobble = Math.max(0, pil.wobble - dt);
+      if (pil.state === 'falling') {
+        pil.fallTimer -= dt;
+        if (pil.fallTimer <= 0) {
+          pil.state = 'broken';
+          pil.fadeTimer = 0.7;
+          this.detonatePillarCrush(pil);
+        }
+      } else if (pil.state === 'broken') {
+        pil.fadeTimer -= dt;
+        if (pil.fadeTimer <= 0) continue;
+      }
+      kept.push(pil);
+    }
+    this.pillars = kept;
+
+    // Replenish fresh pillars slowly during infinite runs so the arena stays interactive!
+    const standing = this.pillars.filter((pi) => pi.state === 'standing').length;
+    if (standing < 4) {
+      this.pillarRespawnTimer -= dt;
+      if (this.pillarRespawnTimer <= 0) {
+        this.pillarRespawnTimer = 24;
+        const theme: Record<MapId, { col: string; cap: string; acc: string }> = {
+          bhs: { col: '#e9d5ff', cap: '#faf5ff', acc: '#a855f7' },
+          osho_garden: { col: '#eab308', cap: '#fef08a', acc: '#65a30d' },
+          fc_road: { col: '#f5d0b5', cap: '#fff7ed', acc: '#c2410c' },
+          streets_of_europe: { col: '#fde68a', cap: '#fffbeb', acc: '#d97706' },
+          phoenix_mall: { col: '#cffafe', cap: '#f0fdfa', acc: '#0e7490' },
+        };
+        const th = theme[this.mapId];
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const x = this.rng.range(-HALF_WORLD + 240, HALF_WORLD - 240);
+          const y = this.rng.range(-HALF_WORLD + 240, HALF_WORLD - 240);
+          if (Math.hypot(x - this.player.x, y - this.player.y) < 340) continue;
+          if (this.platforms.some((pl) => Math.abs(x - pl.x) < pl.w / 2 + 54 && Math.abs(y - pl.y) < pl.h / 2 + 54)) continue;
+          if (this.pillars.some((pi) => Math.hypot(x - pi.x, y - pi.y) < 170)) continue;
+          const maxHp = Math.round(90 * Math.pow(this.difficultyMult, 0.45));
+          this.pillars.push({
+            uid: this.uidSeq++,
+            x,
+            y,
+            radius: 23,
+            height: 82,
+            hp: maxHp,
+            maxHp,
+            flash: 0,
+            wobble: 0,
+            color: th.col,
+            capColor: th.cap,
+            accentColor: th.acc,
+            state: 'standing',
+            fallTimer: 0,
+            fallDuration: 0.36,
+            fallAngle: 0,
+            fallLength: 152,
+            fadeTimer: 0.65,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private toppleStackFrom(hostUid: number): void {
+    let toppled = false;
+    for (const e of this.enemies) {
+      if (e.stackHostUid === hostUid) {
+        const subHost = e.uid;
+        e.stackHostUid = undefined;
+        e.stackLevel = 0;
+        e.vz = Math.max(e.vz, 210);
+        e.vx += this.rng.range(-210, 210);
+        e.vy += this.rng.range(-160, 160);
+        e.fallSpin = this.rng.chance(0.5) ? 9 : -9;
+        e.stunTimer = Math.max(e.stunTimer, 0.45);
+        toppled = true;
+        this.toppleStackFrom(subHost);
+      }
+    }
+    if (toppled) {
+      const host = this.enemies.find((x) => x.uid === hostUid);
+      if (host) this.addFloat(host.x, host.y, host.z + 32, 'TOPPLE!', '#8b5cf6', 12, false);
+    }
   }
 
   private generateProps(): void {
@@ -598,6 +1335,7 @@ export class GameEngine {
 
     this.updatePlayer(dt, input);
     this.updateProps(dt);
+    this.updatePillars(dt);
     this.updateShrines(dt);
     this.updateWeapons(dt);
     this.updateProjectiles(dt);
@@ -626,9 +1364,12 @@ export class GameEngine {
     p.supermanTimer = Math.max(0, p.supermanTimer - dt);
     p.intMaxFlash = Math.max(0, p.intMaxFlash - dt);
     p.squash += (1 - p.squash) * Math.min(1, dt * 14);
+    p.ultCharge = Math.min(100, p.ultCharge + dt * 1.9);
 
-    if (p.z <= 0) p.coyoteTimer = 0.12;
+    if (p.z <= p.groundZ + 1) p.coyoteTimer = 0.12;
     else p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+
+    if (input.ultPressed) this.triggerUltimate();
 
     if (input.jumpPressed) p.jumpBuffer = 0.14;
     else p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
@@ -667,16 +1408,23 @@ export class GameEngine {
 
     // Jump / Ground-Slam BONK! (Slam has a cooldown so Space-spamming isn't OP)
     if (p.jumpBuffer > 0) {
-      if (p.coyoteTimer > 0 && p.z <= 4 && p.jumpCooldown <= 0) {
-        p.vz = this.getJumpVel();
+      if (p.ultActiveAir) {
+        // Fast-dive straight into APEX SLAM!
+        p.vz = -1180;
+        p.jumpBuffer = 0;
+        p.squash = 1.5;
+      } else if (p.coyoteTimer > 0 && p.z <= p.groundZ + 5 && p.jumpCooldown <= 0) {
+        p.vz = this.getJumpVel() * (p.groundZ > 0 ? 1.08 : 1);
+        this.bonkStartZ = p.z;
         p.coyoteTimer = 0;
         p.jumpBuffer = 0;
         p.slamming = false;
         p.squash = 1.32;
         this.callbacks.onSound?.('jump');
-        this.burstParticles(p.x, p.y, 2, '#fff7ed', 7, 'dot', 110);
-      } else if (p.z > 42 && !p.slamming && p.slamCooldown <= 0) {
+        this.burstParticles(p.x, p.y, p.z + 2, '#fff7ed', 7, 'dot', 110);
+      } else if (p.z > p.groundZ + 38 && !p.slamming && p.slamCooldown <= 0) {
         p.slamming = true;
+        this.bonkStartZ = Math.max(this.bonkStartZ, p.z);
         p.vz = -940;
         p.jumpBuffer = 0;
         p.squash = 1.42;
@@ -728,8 +1476,35 @@ export class GameEngine {
 
     const oldX = p.x;
     const oldY = p.y;
-    p.x = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, p.x + p.vx * dt));
-    p.y = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, p.y + p.vy * dt));
+    let nextX = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, p.x + p.vx * dt));
+    let nextY = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, p.y + p.vy * dt));
+
+    // Soft 2.5D multi-story cliff collision: walk smoothly floor-to-floor via stairs, or jump up!
+    for (const pl of this.platforms) {
+      const insideNext = Math.abs(nextX - pl.x) < pl.w / 2 + p.radius * 0.4 && Math.abs(nextY - pl.y) < pl.h / 2 + p.radius * 0.4;
+      const onRampNext = this.getRampHeightAt(nextX, nextY, pl) !== null;
+      const onRampOld = this.getRampHeightAt(oldX, oldY, pl) !== null;
+      if (insideNext && pl.height - p.z > 20 && !onRampNext && !onRampOld) {
+        const dxL = Math.abs(nextX - (pl.x - pl.w / 2 - p.radius * 0.4));
+        const dxR = Math.abs(nextX - (pl.x + pl.w / 2 + p.radius * 0.4));
+        const dyT = Math.abs(nextY - (pl.y - pl.h / 2 - p.radius * 0.4));
+        const dyB = Math.abs(nextY - (pl.y + pl.h / 2 + p.radius * 0.4));
+        const minSide = Math.min(dxL, dxR, dyT, dyB);
+        if (minSide === dxL) nextX = pl.x - pl.w / 2 - p.radius * 0.4;
+        else if (minSide === dxR) nextX = pl.x + pl.w / 2 + p.radius * 0.4;
+        else if (minSide === dyT) nextY = pl.y - pl.h / 2 - p.radius * 0.4;
+        else nextY = pl.y + pl.h / 2 + p.radius * 0.4;
+      }
+    }
+
+    p.x = nextX;
+    p.y = nextY;
+    p.groundZ = this.getGroundHeightAt(p.x, p.y);
+    // Keep player snug on descending ramps instead of floating!
+    if (p.vz <= 0 && p.z > p.groundZ && p.z - p.groundZ <= 14 && !p.ultActiveAir && !p.slamming) {
+      p.z = p.groundZ;
+    }
+    p.highGround = p.groundZ >= 42 || p.z >= 36;
 
     // Build static charge by moving (faster with Teal Polo, static rug & Dry December Air meta!)
     const moved = Math.hypot(p.x - oldX, p.y - oldY);
@@ -743,19 +1518,26 @@ export class GameEngine {
       p.staticCharge = Math.min(100, p.staticCharge + moved * 0.055 * staticMult * (onStaticRug ? 2.4 : 1));
     }
 
-    // Z-axis gravity & Lesson Plan air charge
-    if (p.z > 0 || p.vz > 0) {
+    // Z-axis gravity relative to 2.5D elevated terrain & Lesson Plan air charge
+    if (p.ultActiveAir && p.vz < -150) {
+      // Accelerate into cinematic slam dive after reaching apex!
+      p.vz = Math.min(p.vz, -1120);
+    }
+    if (p.z > p.groundZ || p.vz > 0) {
       p.vz -= GRAVITY * dt;
       p.z += p.vz * dt;
-      if (this.getRelicStacks('lesson_plan') > 0 && p.z > 10) {
+      if (this.getRelicStacks('lesson_plan') > 0 && p.z > p.groundZ + 10) {
         p.storedCapDmg = Math.min(260 * this.getRelicStacks('lesson_plan'), p.storedCapDmg + dt * 130 * this.getRelicStacks('lesson_plan'));
       }
-      if (p.z <= 0) {
-        p.z = 0;
+      if (p.z <= p.groundZ) {
+        p.z = p.groundZ;
+        const wasUlt = p.ultActiveAir;
         const wasHeavySlam = p.slamming;
         p.vz = 0;
         p.jumpCooldown = 0.28;
-        if (wasHeavySlam) {
+        if (wasUlt) {
+          this.performApexSlam();
+        } else if (wasHeavySlam) {
           p.slamCooldown = Math.max(
             1.6,
             2.8 - this.getTomeLevel('tome_bell') * 0.18 - this.getTomeLevel('bhs_stroll') * 0.12
@@ -768,7 +1550,7 @@ export class GameEngine {
           // Normal hop landing stays a crisp dodge — no free spam shockwave nuke!
           p.squash = 0.85;
           p.storedCapDmg = 0;
-          this.burstParticles(p.x, p.y, 2, '#fff7ed', 4, 'dot', 75);
+          this.burstParticles(p.x, p.y, p.groundZ + 2, '#fff7ed', 4, 'dot', 75);
         }
       }
     }
@@ -779,15 +1561,18 @@ export class GameEngine {
     p.squash = heavy ? 0.62 : 0.78;
     p.bonks += 1;
     const radBase = heavy ? 128 : 88;
-    const radius = radBase * this.getAreaMult() * (1 + this.getTomeLevel('bhs_stroll') * 0.18 + (this.save.metaLevels.jump ?? 0) * 0.06);
+    const dropBonus = Math.min(0.5, Math.max(0, (this.bonkStartZ - p.groundZ) / 170));
+    const radius = radBase * this.getAreaMult() * (1 + dropBonus * 0.25 + this.getTomeLevel('bhs_stroll') * 0.18 + (this.save.metaLevels.jump ?? 0) * 0.06);
     const hanumanMult = 1 + this.getRelicStacks('hanuman_resolve') * 0.35;
     const dmg =
       ((heavy ? 30 : 12) *
         this.getDamageMult() *
-        (1 + this.getTomeLevel('bhs_stroll') * 0.22 + (this.save.metaLevels.jump ?? 0) * 0.12) +
+        (1 + dropBonus + this.getTomeLevel('bhs_stroll') * 0.22 + (this.save.metaLevels.jump ?? 0) * 0.12) +
         p.storedCapDmg) *
       hanumanMult;
     p.storedCapDmg = 0;
+    this.bonkStartZ = p.groundZ;
+    this.addUltCharge(heavy ? 5.5 : 2);
 
     this.shake = Math.max(this.shake, heavy ? 11 : 5);
     if (heavy) this.hitstop = Math.max(this.hitstop, 0.04);
@@ -824,6 +1609,11 @@ export class GameEngine {
       const d = Math.hypot(b.x - p.x, b.y - p.y);
       if (d <= radius + b.radius) {
         this.damageBoss(b, dmg * 1.15, false);
+      }
+    }
+    for (const pil of this.pillars) {
+      if (pil.state === 'standing' && Math.hypot(pil.x - p.x, pil.y - p.y) <= radius + pil.radius) {
+        this.damagePillar(pil, heavy ? dmg * 2.2 : dmg, p.x, p.y);
       }
     }
 
@@ -872,9 +1662,10 @@ export class GameEngine {
     for (const pr of this.props) {
       if (pr.cooldown && pr.cooldown > 0) pr.cooldown = Math.max(0, pr.cooldown - dt);
       const d = Math.hypot(p.x - pr.x, p.y - pr.y);
-      if (pr.kind === 'jump_pad' && d < pr.radius + p.radius * 0.6 && p.z < 14 && (!pr.cooldown || pr.cooldown <= 0)) {
-        const bounceMult = p.jumpPadFatigue > 0 ? 0.94 : 1.38;
+      if (pr.kind === 'jump_pad' && d < pr.radius + p.radius * 0.6 && p.z < p.groundZ + 16 && (!pr.cooldown || pr.cooldown <= 0)) {
+        const bounceMult = p.jumpPadFatigue > 0 ? 0.94 : 1.48;
         p.vz = this.getJumpVel() * bounceMult;
+        this.bonkStartZ = p.z;
         p.coyoteTimer = 0;
         p.squash = 1.45;
         pr.cooldown = JUMP_PAD_COOLDOWN;
@@ -883,10 +1674,10 @@ export class GameEngine {
         this.callbacks.onSound?.('jump');
         this.burstParticles(pr.x, pr.y, 4, pr.color, 12, 'star', 190);
         this.addFloat(pr.x, pr.y, 26, bounceMult > 1 ? 'BOING!' : 'HOP', '#d97706', 14, bounceMult > 1);
-      } else if (pr.kind === 'escalator' && d < pr.radius && p.z < 12) {
+      } else if (pr.kind === 'escalator' && d < pr.radius && p.z < p.groundZ + 12) {
         p.vx += (pr.dirX ?? 1) * 560 * dt;
         p.vy += (pr.dirY ?? 0) * 560 * dt;
-      } else if (pr.kind === 'speed_breaker' && d < pr.radius && p.z < 8) {
+      } else if (pr.kind === 'speed_breaker' && d < pr.radius && p.z < p.groundZ + 8) {
         p.vx *= 1 - Math.min(0.4, dt * 3.5);
         p.vy *= 1 - Math.min(0.4, dt * 3.5);
       } else if (pr.kind === 'nali_mist' && d < pr.radius) {
@@ -912,6 +1703,17 @@ export class GameEngine {
         const pushY = (p.y - pr.y) / (d || 1);
         p.x = pr.x + pushX * (pr.radius + p.radius);
         p.y = pr.y + pushY * (pr.radius + p.radius);
+      }
+    }
+    // Solid destructible pillars also nudge ground player cleanly around them
+    for (const pil of this.pillars) {
+      if (pil.state !== 'standing') continue;
+      const d = Math.hypot(p.x - pil.x, p.y - pil.y);
+      if (p.z < pil.height - 8 && d < pil.radius + p.radius) {
+        const pushX = (p.x - pil.x) / (d || 1);
+        const pushY = (p.y - pil.y) / (d || 1);
+        p.x = pil.x + pushX * (pil.radius + p.radius);
+        p.y = pil.y + pushY * (pil.radius + p.radius);
       }
     }
   }
@@ -1746,6 +2548,21 @@ export class GameEngine {
         }
       }
       if (alive) {
+        for (const pil of this.pillars) {
+          if (pil.state !== 'standing' || pr.hitIds.has(pil.uid)) continue;
+          if (Math.hypot(pil.x - pr.x, pil.y - pr.y) < pr.radius + pil.radius) {
+            pr.hitIds.add(pil.uid);
+            this.damagePillar(pil, pr.damage, pr.x, pr.y);
+            this.addUltCharge(1.2);
+            pr.pierce -= 1;
+            if (pr.pierce <= 0) {
+              alive = false;
+              break;
+            }
+          }
+        }
+      }
+      if (alive) {
         for (const b of this.bosses) {
           if (pr.hitIds.has(b.uid)) continue;
           if (Math.hypot(b.x - pr.x, b.y - pr.y) < pr.radius + b.radius) {
@@ -1831,6 +2648,7 @@ export class GameEngine {
       x: Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, x)),
       y: Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, y)),
       z: 0,
+      groundZ: this.getGroundHeightAt(x, y),
       vx: 0,
       vy: 0,
       vz: 0,
@@ -1879,8 +2697,10 @@ export class GameEngine {
       x,
       y,
       z: 20,
+      groundZ: this.getGroundHeightAt(x, y),
       vx: 0,
       vy: 0,
+      vz: 0,
       hp,
       maxHp: hp,
       radius: def.radius,
@@ -1923,6 +2743,12 @@ export class GameEngine {
   private updateEnemies(dt: number): void {
     const p = this.player;
     const kept: EnemyEntity[] = [];
+    const enemyById = new Map<number, EnemyEntity>();
+    for (const e of this.enemies) {
+      if (e.hp > 0) enemyById.set(e.uid, e);
+    }
+    let stackCount = this.enemies.reduce((n, e) => n + (e.stackHostUid ? 1 : 0), 0);
+    let climbingCount = this.enemies.reduce((n, e) => n + (e.climbing ? 1 : 0), 0);
 
     for (const e of this.enemies) {
       if (e.hp <= 0) continue;
@@ -1932,12 +2758,86 @@ export class GameEngine {
       e.stunTimer = Math.max(0, e.stunTimer - dt);
       e.phase += dt * 4.5;
 
-      if (e.z > 0 || e.vz > 0) {
+      // Piggyback crowd-stacking: perch snugly atop carrier enemy!
+      if (e.stackHostUid) {
+        const host = enemyById.get(e.stackHostUid);
+        if (!host || host.hp <= 0 || host.climbing || Math.hypot(host.x - e.x, host.y - e.y) > 95) {
+          e.stackHostUid = undefined;
+          e.stackLevel = 0;
+          e.vz = Math.max(e.vz, 130);
+          e.fallSpin = this.rng.chance(0.5) ? 6 : -6;
+        } else {
+          e.x = host.x + Math.sin(this.timeSec * 6.5 + e.uid) * 4;
+          e.y = host.y + 1;
+          e.z = host.z + host.radius * 1.38;
+          e.groundZ = host.groundZ;
+          e.vz = 0;
+          if (Math.abs(p.z - e.z) < 28 && Math.hypot(p.x - e.x, p.y - e.y) < p.radius + e.radius - 4) {
+            this.damagePlayer(e.damage);
+          }
+          kept.push(e);
+          continue;
+        }
+      }
+
+      if (e.fallSpin) {
+        e.fallSpin *= Math.pow(0.25, dt);
+        if (Math.abs(e.fallSpin) < 0.25) e.fallSpin = 0;
+      }
+
+      if (e.climbing) {
+        const targetZ = e.climbTargetZ ?? 62;
+        const climbSpd = e.elite ? 115 : 88;
+        e.z += climbSpd * dt;
+        e.vx *= 0.6;
+        e.vy *= 0.6;
+        if (this.rng.chance(0.22)) {
+          this.addParticle({ x: e.x, y: e.y, z: e.z, vx: this.rng.range(-25, 25), vy: this.rng.range(-15, 15), vz: 10, size: 4, color: '#e2e8f0', life: 0.22, maxLife: 0.22, shape: 'dot', rot: 0, rotSpeed: 0 });
+        }
+        if (e.z >= targetZ) {
+          e.z = targetZ;
+          e.groundZ = targetZ;
+          e.climbing = false;
+          e.vz = 115;
+          // Nudge well onto the platform deck so climbers fan out cleanly instead of bouncing back off the rim!
+          const targetPlat = this.platforms.find((pl) => pl.height === targetZ && Math.abs(e.x - pl.x) < pl.w / 2 + 30 && Math.abs(e.y - pl.y) < pl.h / 2 + 30);
+          if (targetPlat) {
+            const dxp = targetPlat.x - e.x;
+            const dyp = targetPlat.y - e.y;
+            const dp = Math.hypot(dxp, dyp) || 1;
+            e.x += (dxp / dp) * 42;
+            e.y += (dyp / dp) * 42;
+          }
+        }
+        kept.push(e);
+        continue;
+      }
+
+      if (e.z > e.groundZ || e.vz > 0) {
         e.vz -= GRAVITY * 0.72 * dt;
         e.z += e.vz * dt;
-        if (e.z < 0) {
-          e.z = 0;
+        if (e.z <= e.groundZ) {
+          e.z = e.groundZ;
           e.vz = 0;
+          e.fallSpin = 0;
+          // Check Cliff Drop slam impact!
+          if ((e.cliffFallDrop ?? 0) >= 38) {
+            const dropH = e.cliffFallDrop!;
+            e.cliffFallDrop = 0;
+            const dropDmg = Math.max(28, Math.round(e.maxHp * (e.elite ? 0.2 : 0.3) * Math.min(1.5, dropH / 62)));
+            this.cliffDrops += 1;
+            this.addUltCharge(e.elite ? 8 : 3.5);
+            this.addParticle({ x: e.x, y: e.y, z: e.groundZ + 4, vx: 0, vy: 0, vz: 0, size: e.radius * 2.2, color: '#f59e0b', life: 0.26, maxLife: 0.26, shape: 'ring', rot: 0, rotSpeed: 0 });
+            this.addFloat(e.x, e.y, e.groundZ + e.radius + 16, e.elite ? 'CLIFF DROP!!' : 'DROP!', '#d97706', e.elite ? 15 : 12, e.elite);
+            e.stunTimer = Math.max(e.stunTimer, e.elite ? 1.1 : 0.65);
+            e.hp -= dropDmg;
+            e.flash = 0.14;
+            this.damageDone += dropDmg;
+            if (e.hp <= 0) {
+              this.killEnemy(e);
+              continue;
+            }
+          }
         }
       }
 
@@ -2045,11 +2945,47 @@ export class GameEngine {
         e.vy *= Math.pow(0.08, dt);
       }
 
-      e.x += e.vx * dt;
-      e.y += e.vy * dt;
+      const prevGroundZ = e.groundZ;
+      const nextEX = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, e.x + e.vx * dt));
+      const nextEY = Math.max(-HALF_WORLD + 30, Math.min(HALF_WORLD - 30, e.y + e.vy * dt));
 
-      // Contact with player (jumping cleanly hops OVER ground enemies & BHS cones!)
-      if (p.z < 24 && Math.hypot(p.x - e.x, p.y - e.y) < p.radius + e.radius - 4) {
+      // Megabonk Wall-Climbing when player stands on High Ground (capped to keep fights readable!)
+      let blockedByWall = false;
+      if (def.behavior !== 'barricade' && e.stunTimer <= 0) {
+        const hitPlat = this.getPlatformAt(nextEX, nextEY);
+        if (hitPlat && hitPlat.height > e.groundZ + 12 && hitPlat.height > e.z + 12 && this.getRampHeightAt(e.x, e.y, hitPlat) === null) {
+          if (climbingCount < 6 && (p.groundZ >= hitPlat.height - 6 || p.z >= hitPlat.height - 6 || e.elite)) {
+            e.climbing = true;
+            e.climbTargetZ = hitPlat.height;
+            e.vx = 0;
+            e.vy = 0;
+            climbingCount += 1;
+            blockedByWall = true;
+          } else {
+            blockedByWall = true;
+          }
+        }
+      }
+
+      if (!blockedByWall) {
+        e.x = nextEX;
+        e.y = nextEY;
+        const newGroundZ = this.getGroundHeightAt(e.x, e.y);
+        // Trigger dramatic Cliff Drop only when actually falling from a flat high deck down onto ground floor!
+        if (prevGroundZ >= 48 && newGroundZ <= 4 && !e.cliffFallDrop) {
+          e.cliffFallDrop = prevGroundZ - newGroundZ;
+          e.vz = Math.max(e.vz, 120);
+          e.fallSpin = (e.vx >= 0 ? 1 : -1) * 8.5;
+          this.toppleStackFrom(e.uid);
+        }
+        e.groundZ = newGroundZ;
+        if (e.vz <= 0 && e.z > e.groundZ && e.z - e.groundZ <= 12 && !e.cliffFallDrop) {
+          e.z = e.groundZ;
+        }
+      }
+
+      // Contact with player (jumping OR standing on elevated terrace avoids ground enemies below!)
+      if (Math.abs(p.z - e.z) < 28 && Math.hypot(p.x - e.x, p.y - e.y) < p.radius + e.radius - 4) {
         this.damagePlayer(e.damage);
       }
 
@@ -2085,6 +3021,27 @@ export class GameEngine {
             const minD = e.radius + o.radius - 2;
             if (distSq > 0.01 && distSq < minD * minD) {
               const dist = Math.sqrt(distSq);
+              // Funny Megabonk crowd-stacking: swarms climb onto each other's shoulders (max 3 tall)!
+              if (
+                stackCount < 18 &&
+                kept.length >= 6 &&
+                dist < minD * 0.72 &&
+                !e.climbing &&
+                !o.climbing &&
+                !e.stackHostUid &&
+                !o.stackHostUid &&
+                ENEMIES[e.id].behavior !== 'barricade' &&
+                ENEMIES[o.id].behavior !== 'barricade' &&
+                (e.stackLevel ?? 0) < 2 &&
+                !e.elite &&
+                this.rng.chance(dt * 0.9)
+              ) {
+                o.stackHostUid = e.uid;
+                o.stackLevel = (e.stackLevel ?? 0) + 1;
+                stackCount += 1;
+                continue;
+              }
+              if (e.stackHostUid || o.stackHostUid || Math.abs(e.z - o.z) > 22) continue;
               const push = (minD - dist) * 0.35;
               const nx = dx / dist;
               const ny = dy / dist;
@@ -2131,7 +3088,23 @@ export class GameEngine {
       b.x = Math.max(-HALF_WORLD + 80, Math.min(HALF_WORLD - 80, b.x + b.vx * dt));
       b.y = Math.max(-HALF_WORLD + 80, Math.min(HALF_WORLD - 80, b.y + b.vy * dt));
 
-      if (p.z < 30 && Math.hypot(p.x - b.x, p.y - b.y) < p.radius + b.radius - 4) {
+      // Boss elevation tracking (hops dramatically onto high cliffs to chase her!)
+      const bGround = this.getGroundHeightAt(b.x, b.y);
+      if (bGround > b.groundZ + 12) {
+        b.climbing = true;
+        b.z += (bGround - b.z) * Math.min(1, dt * 6);
+        if (Math.abs(b.z - bGround) < 6) {
+          b.z = bGround;
+          b.groundZ = bGround;
+          b.climbing = false;
+        }
+      } else {
+        b.climbing = false;
+        b.groundZ = bGround;
+        b.z += (bGround + 12 - b.z) * Math.min(1, dt * 7);
+      }
+
+      if (Math.abs(p.z - b.z) < 42 && Math.hypot(p.x - b.x, p.y - b.y) < p.radius + b.radius - 4) {
         this.damagePlayer(def.damage);
       }
 
@@ -2246,7 +3219,8 @@ export class GameEngine {
     if (e.hp <= 0) return;
     const def = ENEMIES[e.id];
     const isCrit = isForcedCrit || this.rng.chance(this.getCritChance());
-    let dmg = rawDmg * (isCrit ? this.getCritMult() : 1);
+    const highMult = this.getHighGroundMult(e.z);
+    let dmg = rawDmg * highMult * (isCrit ? this.getCritMult() : 1);
     if (def.isFraud && this.getRelicStacks('fake_real_receipt') > 0) {
       dmg *= 1 + 0.2 * this.getRelicStacks('fake_real_receipt');
     }
@@ -2260,6 +3234,7 @@ export class GameEngine {
     const kbResist = baseKb * Math.max(0.32, 1 / (1 + (this.difficultyMult - 1) * 0.28));
     e.vx += dirX * knockback * kbResist;
     e.vy += dirY * knockback * kbResist;
+    if (knockback >= 180) this.toppleStackFrom(e.uid);
 
     if (isCrit && this.getTomeLevel('qed') > 0) {
       // Q.E.D. crit spawns tiny exploding square!
@@ -2270,8 +3245,8 @@ export class GameEngine {
       e.x + this.rng.range(-10, 10),
       e.y,
       e.z + e.radius + 8,
-      `${finalDmg}${isCrit ? '!' : ''}`,
-      isCrit ? '#ff4d8d' : '#334155',
+      `${highMult > 1 ? '▲' : ''}${finalDmg}${isCrit ? '!' : ''}`,
+      highMult > 1 ? '#d97706' : isCrit ? '#ff4d8d' : '#334155',
       isCrit ? 16 : 12,
       isCrit
     );
@@ -2283,9 +3258,11 @@ export class GameEngine {
   }
 
   private killEnemy(e: EnemyEntity): void {
+    this.toppleStackFrom(e.uid);
     const def = ENEMIES[e.id];
     const p = this.player;
     p.kills += 1;
+    this.addUltCharge(e.elite ? 7 : 2.2);
     this.combo += 1;
     this.comboTimer = 3.2;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
@@ -2356,7 +3333,8 @@ export class GameEngine {
 
   damageBoss(b: BossEntity, rawDmg: number, isForcedCrit: boolean): void {
     const isCrit = isForcedCrit || this.rng.chance(this.getCritChance());
-    let dmg = rawDmg * (isCrit ? this.getCritMult() : 1);
+    const highMult = this.getHighGroundMult(b.z);
+    let dmg = rawDmg * highMult * (isCrit ? this.getCritMult() : 1);
     if (this.getRelicStacks('fake_real_receipt') > 0) dmg *= 1 + 0.2 * this.getRelicStacks('fake_real_receipt');
     if (b.shielded) dmg *= 0.22; // Encourage breaking shield altars!
     const finalDmg = Math.max(1, Math.round(dmg));
@@ -2367,9 +3345,9 @@ export class GameEngine {
     this.addFloat(
       b.x + this.rng.range(-20, 20),
       b.y + (b.shielded ? 12 : 0),
-      b.shielded ? b.radius - 10 : b.radius + 14,
-      b.shielded ? `(${finalDmg})` : `${finalDmg}${isCrit ? '!' : ''}`,
-      b.shielded ? '#64748b' : isCrit ? '#e11d48' : '#7c3aed',
+      b.z + (b.shielded ? b.radius - 10 : b.radius + 14),
+      b.shielded ? `(${finalDmg})` : `${highMult > 1 ? '▲' : ''}${finalDmg}${isCrit ? '!' : ''}`,
+      b.shielded ? '#64748b' : highMult > 1 ? '#d97706' : isCrit ? '#e11d48' : '#7c3aed',
       b.shielded ? 11 : isCrit ? 19 : 14,
       !b.shielded && isCrit
     );

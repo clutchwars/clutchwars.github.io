@@ -59,6 +59,7 @@ const pendingInput: InputState = {
   jumpPressed: false,
   jumpHeld: false,
   dashPressed: false,
+  ultPressed: false,
 };
 
 const engine = new GameEngine(save, {
@@ -142,6 +143,10 @@ ui = new GameUI(uiRoot, engine, save, {
     sound.unlock();
     pendingInput.dashPressed = true;
   },
+  onPressUlt: () => {
+    sound.unlock();
+    pendingInput.ultPressed = true;
+  },
 });
 
 // ---- RESPONSIVE DPR CANVAS ----
@@ -172,6 +177,7 @@ window.addEventListener('keydown', (e) => {
   if (engine.mode === 'playing') {
     if (k === ' ' && !e.repeat) pendingInput.jumpPressed = true;
     if ((k === 'shift' || k === 'k') && !e.repeat) pendingInput.dashPressed = true;
+    if ((k === 'e' || k === 'q') && !e.repeat) pendingInput.ultPressed = true;
     if ((k === 'escape' || k === 'p') && !e.repeat) engine.setMode('paused');
   } else if (engine.mode === 'paused' && !e.repeat && (k === 'escape' || k === 'p')) {
     engine.setMode('playing');
@@ -302,6 +308,7 @@ function loop(ts: number): void {
   }
   pendingInput.jumpPressed = false;
   pendingInput.dashPressed = false;
+  pendingInput.ultPressed = false;
 
   renderer.render(ctx, engine, window.innerWidth, window.innerHeight, ts / 1000);
 

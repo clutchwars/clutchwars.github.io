@@ -462,6 +462,46 @@ body,
   opacity: 0.52;
 }
 
+.act-btn.ult {
+  --ult-pct: 0%;
+  width: 58px;
+  height: 58px;
+  font-size: 11px;
+  background: conic-gradient(#f59e0b var(--ult-pct), #e2e8f0 0);
+  color: var(--ink);
+  position: relative;
+}
+
+.act-btn.ult::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: rgba(255, 252, 248, 0.94);
+  z-index: 0;
+}
+
+.act-btn.ult span,
+.act-btn.ult .key-badge {
+  position: relative;
+  z-index: 1;
+}
+
+.act-btn.ult.ult-ready {
+  background: linear-gradient(135deg, #fde047, #ff4d8d, #a855f7);
+  color: #fff;
+  animation: ultPulse 0.65s ease-in-out infinite alternate;
+}
+
+.act-btn.ult.ult-ready::before {
+  background: transparent;
+}
+
+@keyframes ultPulse {
+  from { transform: scale(1); box-shadow: 0 4px 0 var(--ink), 0 0 12px rgba(245, 158, 11, 0.6); }
+  to { transform: scale(1.09); box-shadow: 0 4px 0 var(--ink), 0 0 24px rgba(255, 77, 141, 0.85); }
+}
+
 /* ---------- OVERLAYS & MODALS ---------- */
 .screen-overlay {
   position: fixed;
@@ -1535,6 +1575,11 @@ body,
   .act-btn.dash {
     width: 56px;
     height: 56px;
+    font-size: 11px;
+  }
+  .act-btn.ult {
+    width: 54px;
+    height: 54px;
     font-size: 11px;
   }
 }

@@ -322,6 +322,7 @@ export interface PlayerState {
   x: number;
   y: number;
   z: number;
+  groundZ: number;
   vx: number;
   vy: number;
   vz: number;
@@ -349,6 +350,9 @@ export interface PlayerState {
   jumpBuffer: number;
   coyoteTimer: number;
   staticCharge: number; // 0..100
+  ultCharge: number; // 0..100 (APEX SLAM)
+  ultActiveAir: boolean;
+  highGround: boolean;
   squash: number; // >1 stretch, <1 squash
   flashTimer: number;
   weapons: OwnedWeapon[];
@@ -378,6 +382,7 @@ export interface EnemyEntity {
   x: number;
   y: number;
   z: number;
+  groundZ: number;
   vx: number;
   vy: number;
   vz: number;
@@ -399,6 +404,12 @@ export interface EnemyEntity {
   phase: number;
   elite: boolean;
   splitDone: boolean;
+  climbing?: boolean;
+  climbTargetZ?: number;
+  stackHostUid?: number;
+  stackLevel?: number;
+  fallSpin?: number;
+  cliffFallDrop?: number;
 }
 
 export interface BossEntity {
@@ -407,8 +418,11 @@ export interface BossEntity {
   x: number;
   y: number;
   z: number;
+  groundZ: number;
   vx: number;
   vy: number;
+  vz?: number;
+  climbing?: boolean;
   hp: number;
   maxHp: number;
   radius: number;
@@ -494,6 +508,58 @@ export interface ShrineEntity {
   bossUid?: number;
 }
 
+export type PlatformStyle =
+  | 'cafe_awning'
+  | 'glass_atrium'
+  | 'brick_veranda'
+  | 'bamboo_deck'
+  | 'bridge'
+  | 'step_tower'
+  | 'stone_plaza'
+  | 'sky_terrace';
+
+export interface PlatformEntity {
+  uid: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  height: number; // 2.5D top elevation (e.g., 38, 52, 102, 152)
+  baseZ?: number; // Resting base elevation (0 for ground, 50 for 2nd story, 100 for 3rd story!)
+  tier?: 1 | 2 | 3;
+  style?: PlatformStyle;
+  rampSide: 'south' | 'west' | 'east' | 'none';
+  rampFromZ?: number; // Stair bottom elevation (defaults to baseZ ?? 0)
+  rampOffsetX?: number; // Horizontal shift for south stairs
+  rampWidth?: number; // Optional custom stair width
+  topColor: string;
+  sideColor: string;
+  trimColor: string;
+  awningColor?: string;
+  label?: string;
+}
+
+export interface PillarEntity {
+  uid: number;
+  x: number;
+  y: number;
+  radius: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  flash: number;
+  wobble: number;
+  color: string;
+  capColor: string;
+  accentColor: string;
+  state: 'standing' | 'falling' | 'broken';
+  fallTimer: number;
+  fallDuration: number;
+  fallAngle: number;
+  fallLength: number;
+  fadeTimer: number;
+}
+
 export interface ZoneProp {
   uid: number;
   kind: 'jump_pad' | 'static_rug' | 'chalk_fog' | 'obstacle' | 'escalator' | 'speed_breaker' | 'nali_mist' | 'bamboo_pillar' | 'lantern_glow' | 'zebra_strip';
@@ -570,6 +636,7 @@ export interface InputState {
   jumpPressed: boolean;
   jumpHeld: boolean;
   dashPressed: boolean;
+  ultPressed?: boolean;
 }
 
 export interface HudToast {

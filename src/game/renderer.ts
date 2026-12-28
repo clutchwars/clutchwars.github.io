@@ -47,22 +47,70 @@ export class GameRenderer {
     this.drawWorldBounds(ctx, map.accent);
     this.drawProps(ctx, engine, timeNow);
     this.drawTelegraphs(ctx, engine, timeNow);
+    this.drawPillarTelegraphs(ctx, engine, timeNow);
+    if (engine.player.ultActiveAir) this.drawUltTargetRing(ctx, engine, timeNow);
     this.drawBossAltarTethers(ctx, engine, timeNow);
     this.drawShrines(ctx, engine, timeNow);
     this.drawPickups(ctx, engine, timeNow);
 
-    // Sort enemies/bosses/player by ground Y for crisp 2.5D depth
-    const drawList: Array<{ y: number; fn: () => void }> = [];
+    // Tier-interleaved 2.5D painter's order so 1-, 2-, and 3-story joined buildings stack seamlessly!
+    const isBehindTier = (x: number, y: number, z: number, tier: number): boolean =>
+      engine.platforms.some(
+        (pl) =>
+          (pl.tier ?? 1) === tier &&
+          z < pl.height - 6 &&
+          y < pl.y + pl.h / 2 &&
+          y > pl.y - pl.h / 2 - 24 &&
+          x > pl.x - pl.w / 2 - 14 &&
+          x < pl.x + pl.w / 2 + 14
+      );
+    const actorBucket = (x: number, y: number, z: number, climbing?: boolean): 0 | 1 | 2 | 3 => {
+      if (z >= 136) return 3;
+      if (z >= 86) return 2;
+      if (z >= 36) return isBehindTier(x, y, z, 2) && !climbing ? 1 : 2;
+      if (climbing) return 2;
+      if (isBehindTier(x, y, z, 1)) return 0;
+      if (isBehindTier(x, y, z, 2)) return 1;
+      return 1;
+    };
+
+    const buckets: [
+      Array<{ y: number; z: number; fn: () => void }>,
+      Array<{ y: number; z: number; fn: () => void }>,
+      Array<{ y: number; z: number; fn: () => void }>,
+      Array<{ y: number; z: number; fn: () => void }>,
+    ] = [[], [], [], []];
+
     for (const e of engine.enemies) {
       if (Math.abs(e.x - engine.camX) > w * 0.65 || Math.abs(e.y - engine.camY) > h * 0.65) continue;
-      drawList.push({ y: e.y, fn: () => this.drawEnemy(ctx, e, map.shadowColor, timeNow) });
+      const b = actorBucket(e.x, e.y, e.z, Boolean(e.climbing || e.stackHostUid));
+      buckets[b].push({ y: e.y, z: e.z, fn: () => this.drawEnemy(ctx, e, map.shadowColor, timeNow) });
     }
-    for (const b of engine.bosses) {
-      drawList.push({ y: b.y, fn: () => this.drawBoss(ctx, b, map.shadowColor, timeNow) });
+    for (const bEnt of engine.bosses) {
+      const b = actorBucket(bEnt.x, bEnt.y, bEnt.z, Boolean(bEnt.climbing));
+      buckets[b].push({ y: bEnt.y, z: bEnt.z, fn: () => this.drawBoss(ctx, bEnt, map.shadowColor, timeNow) });
     }
-    drawList.push({ y: engine.player.y, fn: () => this.drawPlayer(ctx, engine, map.shadowColor, timeNow) });
-    drawList.sort((a, b) => a.y - b.y);
-    for (const item of drawList) item.fn();
+    for (const pil of engine.pillars) {
+      if (Math.abs(pil.x - engine.camX) > w * 0.72 || Math.abs(pil.y - engine.camY) > h * 0.72) continue;
+      buckets[1].push({ y: pil.y, z: 0, fn: () => this.drawPillar(ctx, pil, timeNow) });
+    }
+    const pBucket = engine.player.ultActiveAir
+      ? 3
+      : actorBucket(engine.player.x, engine.player.y, engine.player.z);
+    buckets[pBucket].push({ y: engine.player.y, z: engine.player.z + 2, fn: () => this.drawPlayer(ctx, engine, map.shadowColor, timeNow) });
+
+    const sortBucket = (arr: Array<{ y: number; z: number; fn: () => void }>) => {
+      arr.sort((a, b) => (a.z !== b.z && Math.abs(a.y - b.y) < 18 ? a.z - b.z : a.y - b.y));
+      for (const item of arr) item.fn();
+    };
+
+    sortBucket(buckets[0]);
+    this.drawPlatformsByTier(ctx, engine, 1, timeNow);
+    sortBucket(buckets[1]);
+    this.drawPlatformsByTier(ctx, engine, 2, timeNow);
+    sortBucket(buckets[2]);
+    this.drawPlatformsByTier(ctx, engine, 3, timeNow);
+    sortBucket(buckets[3]);
 
     this.drawOrbitingWeapons(ctx, engine, timeNow);
     this.drawProjectiles(ctx, engine, timeNow);
@@ -833,6 +881,534 @@ export class GameRenderer {
     }
   }
 
+  private drawPlatformsByTier(ctx: CanvasRenderingContext2D, engine: GameEngine, tier: 1 | 2 | 3, t: number): void {
+    const sorted = engine.platforms
+      .filter((p) => (p.tier ?? 1) === tier)
+      .sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2));
+
+    for (const pl of sorted) {
+      if (
+        Math.abs(pl.x - engine.camX) > engine.viewW * 0.8 + pl.w / 2 ||
+        Math.abs(pl.y - engine.camY) > engine.viewH * 0.8 + pl.h / 2 + pl.height
+      ) continue;
+
+      const hw = pl.w / 2;
+      const hh = pl.h / 2;
+      const baseZ = pl.baseZ ?? 0;
+      const topZ = pl.height;
+      const wallH = Math.max(20, topZ - baseZ);
+      const style = pl.style ?? 'cafe_awning';
+      const awning = pl.awningColor ?? '#ff7aa8';
+      const isTier3 = tier === 3;
+      const playerOnThis =
+        Math.abs(engine.player.groundZ - topZ) < 6 &&
+        Math.abs(engine.player.x - pl.x) <= hw + 4 &&
+        Math.abs(engine.player.y - pl.y) <= hh + 4;
+
+      ctx.save();
+      ctx.translate(pl.x, pl.y);
+
+      // Soft cast shadow onto the deck/ground directly beneath this story!
+      ctx.fillStyle = baseZ > 0 ? 'rgba(36, 20, 48, 0.17)' : 'rgba(36, 20, 48, 0.22)';
+      ctx.beginPath();
+      ctx.roundRect(-hw + 8, -hh + 10 - baseZ, pl.w + 4, pl.h + 6, 16);
+      ctx.fill();
+
+      // ---- 1) VERTICAL EXTRUDED WALL FACE (from -baseZ up to -topZ!) ----
+      const wallTopY = hh - topZ;
+      const wallBotY = hh - baseZ;
+
+      if (style === 'bridge') {
+        // Truss arches underneath long overpass bridge!
+        const archGrad = ctx.createLinearGradient(0, wallTopY, 0, wallBotY);
+        archGrad.addColorStop(0, pl.sideColor);
+        archGrad.addColorStop(1, 'rgba(46, 30, 58, 0.82)');
+        ctx.fillStyle = archGrad;
+        ctx.strokeStyle = this.ink;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(-hw, wallTopY - 4, pl.w, wallH + 6, [0, 0, 12, 12]);
+        ctx.fill();
+        ctx.stroke();
+
+        // Cut-out pastel bridge arches along the span!
+        const spans = Math.max(3, Math.floor(pl.w / 92));
+        const spanW = pl.w / spans;
+        for (let i = 0; i < spans; i++) {
+          const ax = -hw + i * spanW + spanW / 2;
+          ctx.fillStyle = 'rgba(255, 250, 245, 0.36)';
+          ctx.strokeStyle = 'rgba(36, 20, 48, 0.42)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(ax, wallBotY + 2, Math.min(28, spanW * 0.34), Math.PI, 0);
+          ctx.lineTo(ax + Math.min(28, spanW * 0.34), wallBotY + 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        const wallGrad = ctx.createLinearGradient(0, wallTopY, 0, wallBotY);
+        wallGrad.addColorStop(0, pl.sideColor);
+        wallGrad.addColorStop(1, 'rgba(48, 30, 58, 0.86)');
+        ctx.fillStyle = wallGrad;
+        ctx.strokeStyle = this.ink;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.roundRect(-hw, wallTopY - 8, pl.w, wallH + 10, [0, 0, 14, 14]);
+        ctx.fill();
+        ctx.stroke();
+
+        // Unique wall architecture per style!
+        if (style === 'brick_veranda') {
+          // Staggered brickwork courses + arched colonial doorways!
+          ctx.strokeStyle = 'rgba(255, 244, 224, 0.24)';
+          ctx.lineWidth = 1.6;
+          for (let ry = wallTopY + 12; ry < wallBotY - 6; ry += 14) {
+            ctx.beginPath();
+            ctx.moveTo(-hw + 8, ry);
+            ctx.lineTo(hw - 8, ry);
+            ctx.stroke();
+          }
+          const doorCount = Math.max(2, Math.floor(pl.w / 100));
+          for (let i = 0; i < doorCount; i++) {
+            const dx = -hw + ((i + 0.5) / doorCount) * pl.w;
+            ctx.fillStyle = 'rgba(64, 34, 24, 0.48)';
+            ctx.strokeStyle = 'rgba(255, 237, 213, 0.55)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(dx - 14, wallBotY - 30, 28, 30, [14, 14, 0, 0]);
+            ctx.fill();
+            ctx.stroke();
+          }
+        } else if (style === 'glass_atrium') {
+          // Glowing mall storefront panes + vertical steel mullions
+          const winCount = Math.max(2, Math.floor(pl.w / 72));
+          for (let i = 0; i < winCount; i++) {
+            const wx = -hw + ((i + 0.5) / winCount) * pl.w;
+            ctx.fillStyle = 'rgba(207, 250, 254, 0.52)';
+            ctx.strokeStyle = 'rgba(14, 116, 144, 0.5)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(wx - 18, wallTopY + 8, 36, Math.max(16, wallH - 18), 5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+            ctx.fillRect(wx - 13, wallTopY + 11, 7, Math.max(10, wallH - 24));
+          }
+        } else if (style === 'bamboo_deck') {
+          // Vertical golden bamboo slats along raised pavilion foundation!
+          ctx.strokeStyle = 'rgba(254, 240, 138, 0.42)';
+          ctx.lineWidth = 2.6;
+          for (let bx = -hw + 14; bx < hw - 10; bx += 16) {
+            ctx.beginPath();
+            ctx.moveTo(bx, wallTopY + 2);
+            ctx.lineTo(bx, wallBotY - 2);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = 'rgba(77, 124, 15, 0.45)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-hw + 6, wallTopY + wallH * 0.5);
+          ctx.lineTo(hw - 6, wallTopY + wallH * 0.5);
+          ctx.stroke();
+        } else {
+          // Cozy cafe / terrace glowing shopfront windows & masonry courses!
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.lineWidth = 1.6;
+          for (let ry = wallTopY + 15; ry < wallBotY - 6; ry += 18) {
+            ctx.beginPath();
+            ctx.moveTo(-hw + 8, ry);
+            ctx.lineTo(hw - 8, ry);
+            ctx.stroke();
+          }
+          const winCount = Math.max(2, Math.floor(pl.w / 82));
+          for (let i = 0; i < winCount; i++) {
+            const wx = -hw + ((i + 0.5) / winCount) * pl.w;
+            ctx.fillStyle = style === 'step_tower' ? 'rgba(253, 224, 71, 0.58)' : 'rgba(254, 243, 199, 0.55)';
+            ctx.strokeStyle = 'rgba(36, 20, 48, 0.42)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(wx - 11, wallTopY + 10, 22, Math.max(16, Math.min(28, wallH - 20)), [11, 11, 3, 3]);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+
+      // ---- 2) CONNECTED STAIRCASE (connects -topZ cleanly down to -rampFromZ!) ----
+      const rampLen = 46;
+      const rampBaseZ = pl.rampFromZ ?? baseZ;
+      if (pl.rampSide === 'south') {
+        const cx = pl.rampOffsetX ?? 0;
+        const rw = pl.rampWidth ?? pl.w * 0.52;
+        const sTopY = hh - topZ;
+        const sBotY = hh + rampLen - rampBaseZ;
+        const rg = ctx.createLinearGradient(0, sTopY, 0, sBotY);
+        rg.addColorStop(0, pl.topColor);
+        rg.addColorStop(1, pl.sideColor);
+        ctx.fillStyle = rg;
+        ctx.strokeStyle = this.ink;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.roundRect(cx - rw / 2, sTopY, rw, Math.max(24, sBotY - sTopY), [4, 4, 9, 9]);
+        ctx.fill();
+        ctx.stroke();
+        // Stair handrails + crisp treads
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = 2;
+        for (let sy = sTopY + 11; sy < sBotY - 7; sy += 11) {
+          ctx.beginPath();
+          ctx.moveTo(cx - rw / 2 + 7, sy);
+          ctx.lineTo(cx + rw / 2 - 7, sy);
+          ctx.stroke();
+        }
+      }
+
+      // ---- 3) UNIQUE TOP WALKABLE ROOF / DECK shifted UP by -topZ! ----
+      ctx.save();
+      ctx.translate(0, -topZ);
+      const cornerR = style === 'step_tower' ? 24 : style === 'bridge' ? 10 : 15;
+      ctx.fillStyle = pl.topColor;
+      ctx.strokeStyle = playerOnThis || isTier3 ? '#f59e0b' : this.ink;
+      ctx.lineWidth = playerOnThis ? 4.4 : isTier3 ? 3.8 : 3.2;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, pl.w, pl.h, cornerR);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner sunlit trim bevel
+      ctx.strokeStyle = playerOnThis ? `rgba(251, 191, 36, ${0.65 + Math.sin(t * 7) * 0.22})` : pl.trimColor;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.roundRect(-hw + 6, -hh + 6, pl.w - 12, pl.h - 12, Math.max(6, cornerR - 5));
+      ctx.stroke();
+
+      // Distinct surface textures & cute miniature rooftop details!
+      if (style === 'cafe_awning') {
+        // Striped scalloped pastel awning along north edge + 2 tiny parasol tables!
+        const stripes = Math.max(6, Math.floor(pl.w / 24));
+        const sw = (pl.w - 16) / stripes;
+        for (let i = 0; i < stripes; i++) {
+          ctx.fillStyle = i % 2 === 0 ? awning : '#ffffff';
+          ctx.beginPath();
+          ctx.roundRect(-hw + 8 + i * sw, -hh + 2, sw + 0.5, 22, [0, 0, 9, 9]);
+          ctx.fill();
+        }
+        ctx.strokeStyle = 'rgba(36, 20, 48, 0.35)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-hw + 8, -hh + 22);
+        ctx.lineTo(hw - 8, -hh + 22);
+        ctx.stroke();
+        // Tiny umbrella tables nestled in north corners
+        for (const ux of [-hw + 32, hw - 32]) {
+          ctx.fillStyle = awning;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.arc(ux, -hh + 44, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      } else if (style === 'glass_atrium') {
+        // Glossy diagonal skylight glass reflections + brass balustrade!
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(-hw + 8, -hh + 8, pl.w - 16, pl.h - 16, 8);
+        ctx.clip();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        for (let sx = -hw - 60; sx < hw + 80; sx += 56) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -hh);
+          ctx.lineTo(sx + 22, -hh);
+          ctx.lineTo(sx - 28, hh);
+          ctx.lineTo(sx - 50, hh);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(14, 116, 144, 0.24)';
+        ctx.lineWidth = 1.5;
+        for (let gx = -hw + 40; gx < hw; gx += 40) {
+          ctx.beginPath();
+          ctx.moveTo(gx, -hh + 8);
+          ctx.lineTo(gx, hh - 8);
+          ctx.stroke();
+        }
+      } else if (style === 'bamboo_deck') {
+        // Warm horizontal wooden floorboards + corner lantern dots!
+        ctx.strokeStyle = 'rgba(120, 90, 48, 0.2)';
+        ctx.lineWidth = 1.6;
+        for (let py = -hh + 18; py < hh - 8; py += 16) {
+          ctx.beginPath();
+          ctx.moveTo(-hw + 8, py);
+          ctx.lineTo(hw - 8, py);
+          ctx.stroke();
+        }
+        for (const lx of [-hw + 16, hw - 16]) {
+          for (const ly of [-hh + 16, hh - 16]) {
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.65)';
+            ctx.beginPath();
+            ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else if (style === 'brick_veranda') {
+        // Terracotta diamond inset + lush potted corner ferns
+        ctx.strokeStyle = 'rgba(180, 100, 62, 0.22)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-hw + 20, -hh + 18, pl.w - 40, pl.h - 36);
+        for (const fx of [-hw + 20, hw - 20]) {
+          ctx.fillStyle = 'rgba(101, 163, 13, 0.62)';
+          ctx.beginPath();
+          ctx.arc(fx, -hh + 20, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (style === 'bridge') {
+        // Sleek plank crosswalk + twin railings & tiny string-light posts!
+        ctx.strokeStyle = 'rgba(54, 34, 62, 0.14)';
+        ctx.lineWidth = 1.8;
+        for (let bx = -hw + 24; bx < hw - 10; bx += 24) {
+          ctx.beginPath();
+          ctx.moveTo(bx, -hh + 8);
+          ctx.lineTo(bx, hh - 8);
+          ctx.stroke();
+        }
+        // Dashed center runner stripe
+        ctx.strokeStyle = awning;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 10]);
+        ctx.beginPath();
+        ctx.moveTo(-hw + 16, 0);
+        ctx.lineTo(hw - 16, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        // Glowing fairy-light posts along the north edge
+        for (let px = -hw + 32; px <= hw - 32; px += 72) {
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(px, -hh + 6, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (style === 'step_tower') {
+        // Grand penthouse compass star mosaic + crown glow!
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, -4, Math.min(hw, hh) * 0.56, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
+        for (let i = 0; i < 8; i++) {
+          ctx.save();
+          ctx.translate(0, -4);
+          ctx.rotate((i / 8) * Math.PI * 2);
+          ctx.beginPath();
+          ctx.moveTo(0, -4);
+          ctx.lineTo(6, -16);
+          ctx.lineTo(0, -28);
+          ctx.lineTo(-6, -16);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (style === 'stone_plaza') {
+        // Wide inlaid diamond tile floor for grand building bases
+        ctx.strokeStyle = 'rgba(36, 20, 48, 0.09)';
+        ctx.lineWidth = 1.6;
+        for (let gx = -hw + 46; gx < hw; gx += 46) {
+          ctx.beginPath();
+          ctx.moveTo(gx, -hh + 8);
+          ctx.lineTo(gx, hh - 8);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.moveTo(-hw + 12, 0);
+        ctx.lineTo(hw - 12, 0);
+        ctx.stroke();
+      } else if (style === 'sky_terrace') {
+        // Rooftop pergola slats + glowing perimeter fairy lights!
+        ctx.fillStyle = 'rgba(180, 120, 90, 0.16)';
+        for (let px = -hw + 18; px < hw - 16; px += 22) {
+          ctx.fillRect(px, -hh + 10, 8, 22);
+        }
+        for (let i = 0; i < 6; i++) {
+          const lx = -hw + 18 + (i / 5) * (pl.w - 36);
+          const glow = 0.45 + Math.sin(t * 3 + i) * 0.25;
+          ctx.fillStyle = `rgba(251, 191, 36, ${glow})`;
+          ctx.beginPath();
+          ctx.arc(lx, -hh + 8, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Tiny crisp high-ground badge sized cleanly to deck width!
+      const compact = pl.w < 170;
+      const bonusTxt = isTier3 ? (compact ? '+55% ★' : '+55% DMG ★') : compact ? '+35% ▲' : '+35% DMG';
+      const badge = playerOnThis ? `${compact ? 'HIGH' : 'HIGH GROUND'} ${bonusTxt}` : pl.label ?? 'HIGH ▲';
+      const badgeY = isTier3 ? -hh + 16 : hh - 15;
+      const badgeX = pl.rampSide === 'south' && pl.rampOffsetX !== undefined && !isTier3 ? -pl.rampOffsetX * 0.45 : 0;
+      ctx.font = '800 10px "Fredoka", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = playerOnThis || isTier3 ? '#b45309' : 'rgba(54, 34, 62, 0.56)';
+      ctx.fillText(badge, badgeX, badgeY);
+
+      ctx.restore();
+      ctx.restore();
+    }
+  }
+
+  private drawPillarTelegraphs(ctx: CanvasRenderingContext2D, engine: GameEngine, t: number): void {
+    for (const pil of engine.pillars) {
+      if (pil.state !== 'falling') continue;
+      const pct = 1 - Math.max(0, pil.fallTimer / pil.fallDuration);
+      ctx.save();
+      ctx.translate(pil.x, pil.y);
+      ctx.rotate(pil.fallAngle);
+      ctx.fillStyle = `rgba(225, 29, 72, ${0.14 + pct * 0.28})`;
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 6]);
+      ctx.lineDashOffset = -t * 36;
+      ctx.beginPath();
+      ctx.roundRect(0, -44, pil.fallLength, 88, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawPillar(ctx: CanvasRenderingContext2D, pil: GameEngine['pillars'][number], t: number): void {
+    ctx.save();
+    ctx.translate(pil.x, pil.y);
+    const wobX = pil.wobble > 0 ? Math.sin(t * 48) * 4 * (pil.wobble / 0.28) : 0;
+    const hpPct = Math.max(0, pil.hp / pil.maxHp);
+
+    if (pil.state === 'broken') {
+      const a = Math.max(0, pil.fadeTimer / 0.7);
+      ctx.globalAlpha = a;
+      ctx.rotate(pil.fallAngle);
+      ctx.fillStyle = pil.color;
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 2.4;
+      for (let i = 0; i < 4; i++) {
+        ctx.beginPath();
+        ctx.roundRect(22 + i * 32, (i % 2 === 0 ? -12 : 4), 22, 18, 5);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Cast ground shadow
+    ctx.fillStyle = 'rgba(36, 20, 48, 0.2)';
+    ctx.beginPath();
+    ctx.ellipse(4, 10, pil.radius * 1.15, pil.radius * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (pil.state === 'falling') {
+      const pFall = 1 - Math.max(0, pil.fallTimer / pil.fallDuration);
+      ctx.rotate(pil.fallAngle);
+      ctx.translate(pFall * pil.fallLength * 0.5, 0);
+      ctx.scale(0.6 + pFall * 0.65, 1);
+      ctx.fillStyle = pil.color;
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-pil.height * 0.45, -pil.radius * 0.85, pil.height * 0.9, pil.radius * 1.7, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    ctx.translate(wobX, 0);
+    const colW = pil.radius * 1.85;
+    const colH = pil.height;
+    // Tall 3D column shaft
+    ctx.fillStyle = pil.flash > 0 ? '#ffffff' : pil.color;
+    ctx.strokeStyle = hpPct < 0.35 ? '#e11d48' : this.ink;
+    ctx.lineWidth = hpPct < 0.35 ? 3.5 : 3;
+    ctx.beginPath();
+    ctx.roundRect(-colW / 2, -colH + 10, colW, colH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Accent mid band
+    ctx.fillStyle = pil.accentColor;
+    ctx.globalAlpha = 0.35;
+    ctx.fillRect(-colW / 2 + 2, -colH * 0.55, colW - 4, 12);
+    ctx.globalAlpha = 1;
+
+    // Gloss edge highlight
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fillRect(-colW / 2 + 5, -colH + 16, 7, colH - 18);
+
+    // Column top cap oval
+    ctx.fillStyle = pil.flash > 0 ? '#fff' : pil.capColor;
+    ctx.strokeStyle = this.ink;
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(0, -colH + 10, colW / 2, pil.radius * 0.48, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cracks worsen as HP drops!
+    if (hpPct < 0.85) {
+      ctx.strokeStyle = hpPct < 0.35 ? '#e11d48' : '#475569';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-4, -colH * 0.7);
+      ctx.lineTo(5, -colH * 0.52);
+      ctx.lineTo(-2, -colH * 0.34);
+      if (hpPct < 0.48) {
+        ctx.moveTo(6, -colH * 0.52);
+        ctx.lineTo(13, -colH * 0.4);
+        ctx.moveTo(-3, -colH * 0.34);
+        ctx.lineTo(-12, -colH * 0.18);
+      }
+      ctx.stroke();
+    }
+
+    // Mini hit bar when damaged
+    if (hpPct < 0.99) {
+      ctx.fillStyle = 'rgba(36, 20, 48, 0.7)';
+      ctx.fillRect(-20, -colH - 12, 40, 6);
+      ctx.fillStyle = hpPct < 0.35 ? '#fb7185' : '#fbbf24';
+      ctx.fillRect(-19, -colH - 11, 38 * hpPct, 4);
+    }
+
+    ctx.restore();
+  }
+
+  private drawUltTargetRing(ctx: CanvasRenderingContext2D, engine: GameEngine, t: number): void {
+    const p = engine.player;
+    ctx.save();
+    ctx.translate(p.x, p.y - p.groundZ);
+    const pulse = 1 + Math.sin(t * 18) * 0.05;
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([12, 8]);
+    ctx.lineDashOffset = -t * 48;
+    ctx.beginPath();
+    ctx.arc(0, 0, 265 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#ff4d8d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 42, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private drawTelegraphs(ctx: CanvasRenderingContext2D, engine: GameEngine, t: number): void {
     for (const tz of engine.telegraphs) {
       const pct = 1 - Math.max(0, tz.timer / tz.duration);
@@ -1071,11 +1647,23 @@ export class GameRenderer {
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    const shScale = Math.max(0.42, 1 - p.z / 260);
+    const shScale = Math.max(0.42, 1 - Math.max(0, p.z - p.groundZ) / 260);
+    ctx.save();
+    ctx.translate(0, -p.groundZ);
     ctx.fillStyle = shadowColor;
     ctx.beginPath();
     ctx.ellipse(0, 8, p.radius * 1.2 * shScale, p.radius * 0.65 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
+    if (p.highGround) {
+      ctx.strokeStyle = `rgba(245, 158, 11, ${0.58 + Math.sin(t * 8) * 0.2})`;
+      ctx.lineWidth = 2.8;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.ellipse(0, 6, p.radius * 1.55, p.radius * 0.85, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
 
     // Soft hero focus glow so she always reads cleanly inside chaotic swarms!
     const hg = ctx.createRadialGradient(0, -p.z - 10, 4, 0, -p.z - 10, 38);
@@ -1279,13 +1867,22 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // Crisp contact shadow
+    // Crisp contact shadow on actual ground/platform surface
+    const shScale = Math.max(0.35, 1 - Math.max(0, e.z - e.groundZ) / 200);
+    ctx.save();
+    ctx.translate(0, -e.groundZ);
     ctx.fillStyle = shadowColor;
     ctx.beginPath();
-    ctx.ellipse(0, r * 0.62, r * 0.95, r * 0.44, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, r * 0.62, r * 0.95 * shScale, r * 0.44 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     ctx.translate(0, -e.z);
+    if (e.fallSpin) {
+      ctx.rotate(Math.sin(t * 16 + e.uid) * Math.min(0.65, Math.abs(e.fallSpin) * 0.08));
+    } else if (e.climbing) {
+      ctx.rotate(Math.sin(t * 22 + e.uid) * 0.28);
+    }
     const wob = Math.sin(e.phase * 1.25) * 0.1;
     const lunge = e.charging ? 1.18 : 1;
     ctx.scale((facingLeft ? -1 : 1) * (1 + wob) * lunge, (1 - wob) / Math.sqrt(lunge));

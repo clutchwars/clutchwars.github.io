@@ -38,6 +38,7 @@ export class GameUI {
   private onToggleMusic: () => void;
   private onPressJump: () => void;
   private onPressDash: () => void;
+  private onPressUlt: () => void;
   private hudRefs: {
     xpFill?: HTMLElement;
     hpFill?: HTMLElement;
@@ -51,6 +52,7 @@ export class GameUI {
     onboard?: HTMLElement;
     jumpBtn?: HTMLElement;
     dashBtn?: HTMLElement;
+    ultBtn?: HTMLElement;
   } = {};
 
   constructor(
@@ -63,6 +65,7 @@ export class GameUI {
       onToggleMusic: () => void;
       onPressJump: () => void;
       onPressDash: () => void;
+      onPressUlt: () => void;
     }
   ) {
     this.root = root;
@@ -73,6 +76,7 @@ export class GameUI {
     this.onToggleMusic = handlers.onToggleMusic;
     this.onPressJump = handlers.onPressJump;
     this.onPressDash = handlers.onPressDash;
+    this.onPressUlt = handlers.onPressUlt;
   }
 
   setLastSummary(summary: RunSummary): void {
@@ -191,7 +195,7 @@ export class GameUI {
           </div>
 
           <button class="btn primary" id="play-btn">PLAY ${MAPS[this.selectedMap].name.toUpperCase()}!</button>
-          <p class="desktop-keys-hint">WASD / Arrows Move · Space Jump/BONK · Shift Dash · P Pause</p>
+          <p class="desktop-keys-hint">WASD Move · Space Jump/BONK · Shift Dash · E Ult · P Pause</p>
 
           <div class="nav-row">
             <button class="btn soft" id="btn-codex">📖 CODEX<br/><small>${discCount}/${totalDisc}</small></button>
@@ -271,6 +275,7 @@ export class GameUI {
 
       <div class="controls-layer">
         <div class="action-btns">
+          <button class="act-btn ult" id="btn-ult"><span>ULT</span><small class="key-badge">E</small></button>
           <button class="act-btn dash" id="btn-dash"><span>DASH</span><small class="key-badge">SHIFT</small></button>
           <button class="act-btn jump" id="btn-jump"><span>JUMP</span><small class="key-badge">SPACE</small></button>
         </div>
@@ -289,6 +294,7 @@ export class GameUI {
     this.hudRefs.onboard = this.root.querySelector('#hud-onboard') as HTMLElement;
     this.hudRefs.jumpBtn = this.root.querySelector('#btn-jump') as HTMLElement;
     this.hudRefs.dashBtn = this.root.querySelector('#btn-dash') as HTMLElement;
+    this.hudRefs.ultBtn = this.root.querySelector('#btn-ult') as HTMLElement;
 
     this.root.querySelector('#hud-music')?.addEventListener('click', () => {
       this.onToggleMusic();
@@ -306,6 +312,7 @@ export class GameUI {
 
     const jumpBtn = this.hudRefs.jumpBtn;
     const dashBtn = this.hudRefs.dashBtn;
+    const ultBtn = this.hudRefs.ultBtn;
     const handleJump = (e: Event) => {
       e.preventDefault();
       this.onPressJump();
@@ -314,8 +321,13 @@ export class GameUI {
       e.preventDefault();
       this.onPressDash();
     };
+    const handleUlt = (e: Event) => {
+      e.preventDefault();
+      this.onPressUlt();
+    };
     jumpBtn?.addEventListener('pointerdown', handleJump);
     dashBtn?.addEventListener('pointerdown', handleDash);
+    ultBtn?.addEventListener('pointerdown', handleUlt);
 
     this.updateHud();
   }
@@ -380,8 +392,8 @@ export class GameUI {
         const isFine = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
         this.hudRefs.onboard.style.opacity = String(Math.min(1, this.engine.onboardingTimer));
         this.hudRefs.onboard.textContent = isFine
-          ? 'WASD to move · Space to Jump & BONK! · Stand in rings'
-          : 'Drag left to move · Jump → BONK! to slam · Stand in rings';
+          ? 'Jump onto cliffs (+35% DMG) · Smash pillars · E for APEX SLAM!'
+          : 'Hop on cliffs (+35% DMG) · Smash pillars · Tap ULT when glowing!';
       } else {
         this.hudRefs.onboard.style.opacity = '0';
       }
@@ -417,6 +429,21 @@ export class GameUI {
     }
     if (p.dashCooldown > 0) this.hudRefs.dashBtn!.classList.add('cooling');
     else this.hudRefs.dashBtn!.classList.remove('cooling');
+    if (this.hudRefs.ultBtn) {
+      const pct = Math.floor(p.ultCharge);
+      const uSpan = this.hudRefs.ultBtn.querySelector('span');
+      const uBadge = this.hudRefs.ultBtn.querySelector('.key-badge');
+      this.hudRefs.ultBtn.style.setProperty('--ult-pct', `${pct}%`);
+      if (pct >= 100) {
+        this.hudRefs.ultBtn.classList.add('ult-ready');
+        if (uSpan) uSpan.textContent = 'ULT!';
+        if (uBadge) uBadge.textContent = 'E';
+      } else {
+        this.hudRefs.ultBtn.classList.remove('ult-ready');
+        if (uSpan) uSpan.textContent = `${pct}%`;
+        if (uBadge) uBadge.textContent = 'E';
+      }
+    }
   }
 
   private renderLevelUp(): void {
