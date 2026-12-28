@@ -130,9 +130,15 @@ body,
 .hud-stats {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
   justify-content: flex-end;
+}
+
+.hud-icon-sm {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
 }
 
 .stat-chip {
@@ -663,6 +669,174 @@ body,
   line-height: 1.3;
 }
 
+.map-card-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.map-card-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.map-card-name {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-card-sub {
+  font-size: 10px;
+  font-weight: 800;
+  color: #6c567d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chest-slot-window {
+  display: flex;
+  justify-content: center;
+  margin: 14px auto 10px;
+}
+
+.chest-slot-frame {
+  width: 122px;
+  height: 122px;
+  border-radius: 28px;
+  border: 4px solid var(--ink);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--shadow);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.chest-slot-frame.spinning {
+  animation: reelPulse 0.16s infinite alternate;
+}
+
+.chest-slot-frame.revealed {
+  animation: jackpotPop 0.34s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.chest-slot-frame img {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+}
+
+.chest-slot-frame span {
+  font-size: 54px;
+}
+
+.jackpot-pill {
+  margin: 0 auto 4px;
+  padding: 3px 12px;
+  border-radius: 99px;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  font-family: 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 3px 0 var(--ink);
+  animation: jackpotPop 0.35s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.chest-confetti-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.chest-confetti-layer i {
+  position: absolute;
+  top: -10px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  animation: confettiDrop 1.05s ease-out forwards;
+}
+
+.roast-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.roast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.roast-del {
+  border: none;
+  background: transparent;
+  color: #e11d48;
+  font-weight: 900;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 1px;
+  cursor: pointer;
+}
+
+.history-card {
+  background: #fff;
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  padding: 8px 10px;
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+@keyframes reelPulse {
+  from { transform: scale(0.95) rotate(-2deg); }
+  to { transform: scale(1.04) rotate(2deg); }
+}
+
+@keyframes jackpotPop {
+  0% { transform: scale(0.65); }
+  65% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+@keyframes confettiDrop {
+  0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(290px) rotate(540deg); opacity: 0; }
+}
+
 .map-card {
   display: flex;
   align-items: center;
@@ -783,6 +957,166 @@ body,
 
 .choice-card:active {
   transform: translateY(2px);
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 0 0 9px;
+}
+
+.diff-pill {
+  border: 2.5px solid var(--ink);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  font-family: 'Fredoka', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 4px;
+  cursor: pointer;
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.diff-pill.active {
+  background: linear-gradient(135deg, #fde047, #fbbf24);
+  transform: translateY(-1px);
+}
+
+.diff-pill.active.chaos {
+  background: linear-gradient(135deg, #fb7185, #e11d48);
+  color: #fff;
+}
+
+.diff-pill.active.chill {
+  background: linear-gradient(135deg, #a7f3d0, #34d399);
+}
+
+/* ---------- 3-REEL LEVEL-UP GAMBLING ---------- */
+.lvl-reel-bar {
+  display: inline-flex;
+  gap: 8px;
+  margin: 8px auto 4px;
+  padding: 8px 12px;
+  background: #2f1f3d;
+  border-radius: 16px;
+  border: 3px solid var(--ink);
+  box-shadow: 0 4px 0 rgba(47, 31, 61, 0.35);
+}
+
+.lvl-reel-bar.settled-triple {
+  background: linear-gradient(135deg, #f59e0b, #ec4899, #8b5cf6);
+  animation: jackpotPop 0.38s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.lvl-reel-bar.settled-double {
+  background: linear-gradient(135deg, #ff6f9c, #fbbf24);
+}
+
+.lvl-reel {
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  background: #fffaf5;
+  border: 2.5px solid var(--ink);
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  box-shadow: inset 0 -3px 0 rgba(47, 31, 61, 0.14);
+}
+
+.lvl-reel-bar.rolling .lvl-reel {
+  animation: reelPulse 0.15s infinite alternate;
+}
+
+.lvl-reel.reel-locked {
+  animation: jackpotPop 0.2s ease-out;
+  border-color: #f59e0b;
+}
+
+.lvl-roll-caption {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  margin-bottom: 4px;
+}
+
+.cards-locked {
+  opacity: 0.46;
+  pointer-events: none;
+}
+
+.choice-card.is-picked {
+  opacity: 0.55;
+  border-style: dashed;
+  background: #f5f3ff;
+}
+
+.choice-card.triple-glow {
+  box-shadow: 0 0 0 3px #fbbf24, var(--shadow-sm);
+}
+
+/* ---------- PRISMATIC WEAPON EVOLUTION FRAME ---------- */
+.choice-card.is-evolution,
+.choice-card.rarity-mythic.is-evolution {
+  position: relative;
+  border: 3.5px solid transparent;
+  background:
+    linear-gradient(#fffdf4, #fff5fb) padding-box,
+    linear-gradient(120deg, #f59e0b, #ec4899, #8b5cf6, #06b6d4, #f59e0b) border-box;
+  box-shadow: 0 0 0 2px #2f1f3d, 0 5px 0 #2f1f3d, 0 0 18px rgba(245, 158, 11, 0.48);
+  padding-top: 22px;
+  animation: evoShimmer 1.6s linear infinite;
+}
+
+.evo-crown-tag {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: linear-gradient(90deg, #f59e0b, #ec4899, #8b5cf6);
+  color: #fff;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  padding: 2px 10px;
+  border-radius: 99px;
+  border: 2px solid var(--ink);
+}
+
+.evo-icon-glow {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.55);
+}
+
+.evo-hint-pill {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 9.5px;
+  font-weight: 900;
+  color: #9a3412;
+  background: #fef3c7;
+  border: 1.5px solid #f59e0b;
+  border-radius: 99px;
+  padding: 1px 7px;
+}
+
+.loadout-badge.is-evolved {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px #ff4d8d, 0 0 10px rgba(245, 158, 11, 0.55);
+}
+
+.evo-codex-entry {
+  border-color: #f59e0b !important;
+  background: linear-gradient(135deg, #fffbeb, #fdf2f8) !important;
+}
+
+@keyframes evoShimmer {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.06); }
 }
 
 .choice-card.rarity-uncommon { border-color: #10b981; }
@@ -990,7 +1324,175 @@ body,
     margin: 6px 0 8px;
     max-height: 186px;
   }
-  .map-card {
+  .map-card-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.map-card-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.map-card-name {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-card-sub {
+  font-size: 10px;
+  font-weight: 800;
+  color: #6c567d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chest-slot-window {
+  display: flex;
+  justify-content: center;
+  margin: 14px auto 10px;
+}
+
+.chest-slot-frame {
+  width: 122px;
+  height: 122px;
+  border-radius: 28px;
+  border: 4px solid var(--ink);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--shadow);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.chest-slot-frame.spinning {
+  animation: reelPulse 0.16s infinite alternate;
+}
+
+.chest-slot-frame.revealed {
+  animation: jackpotPop 0.34s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.chest-slot-frame img {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+}
+
+.chest-slot-frame span {
+  font-size: 54px;
+}
+
+.jackpot-pill {
+  margin: 0 auto 4px;
+  padding: 3px 12px;
+  border-radius: 99px;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  font-family: 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 3px 0 var(--ink);
+  animation: jackpotPop 0.35s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.chest-confetti-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.chest-confetti-layer i {
+  position: absolute;
+  top: -10px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  animation: confettiDrop 1.05s ease-out forwards;
+}
+
+.roast-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.roast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.roast-del {
+  border: none;
+  background: transparent;
+  color: #e11d48;
+  font-weight: 900;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 1px;
+  cursor: pointer;
+}
+
+.history-card {
+  background: #fff;
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  padding: 8px 10px;
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+@keyframes reelPulse {
+  from { transform: scale(0.95) rotate(-2deg); }
+  to { transform: scale(1.04) rotate(2deg); }
+}
+
+@keyframes jackpotPop {
+  0% { transform: scale(0.65); }
+  65% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+@keyframes confettiDrop {
+  0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(290px) rotate(540deg); opacity: 0; }
+}
+
+.map-card {
     padding: 8px 11px;
   }
   .hud-boss-wrap {

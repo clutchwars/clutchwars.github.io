@@ -4,18 +4,21 @@ import { MAPS } from './data/maps.ts';
 import { STICKY_NOTE_MESSAGES } from './data/meta.ts';
 import { RELICS, RELIC_ORDER } from './data/relics.ts';
 import { TOMES, TOME_ORDER } from './data/tomes.ts';
-import { WEAPONS, WEAPON_ORDER } from './data/weapons.ts';
+import { EVOLUTION_ORDER, EVOLUTIONS, WEAPONS, WEAPON_ORDER, getEvolutionByTome, getEvolutionByWeapon } from './data/weapons.ts';
 import { SeededRng } from './rng.ts';
 import type {
   BossEntity,
   BossId,
   ChestReward,
+  DifficultyId,
   EnemyEntity,
   EnemyId,
+  EvolutionDef,
   FloatingText,
   GameMode,
   HudToast,
   InputState,
+  LevelUpRoll,
   LightningArc,
   MapId,
   Particle,
@@ -39,10 +42,20 @@ export const WORLD_SIZE = 2400;
 const HALF_WORLD = WORLD_SIZE / 2;
 const GRAVITY = 1580;
 const MAX_ENEMIES = 165;
-const MAX_PARTICLES = 240;
+const MAX_PARTICLES = 300;
 const MAX_FLOATS = 64;
 const MAX_GROUND_PICKUPS = 90;
 const MAX_GROUND_CHESTS = 3;
+const JUMP_PAD_COOLDOWN = 2.8;
+
+export const DIFFICULTIES: Record<
+  DifficultyId,
+  { label: string; hp: number; dmg: number; speed: number; xp: number; coins: number }
+> = {
+  chill: { label: 'Cozy', hp: 0.62, dmg: 0.62, speed: 0.85, xp: 1.15, coins: 0.85 },
+  normal: { label: 'Normal', hp: 1.0, dmg: 1.0, speed: 1.0, xp: 1.0, coins: 1.0 },
+  chaos: { label: 'Chaos', hp: 1.55, dmg: 1.45, speed: 1.14, xp: 1.2, coins: 1.6 },
+};
 
 export const MAX_RELIC_STACKS: Record<RelicId, number> = {
   teal_polo: 2,
@@ -90,7 +103,11 @@ export interface EngineCallbacks {
     | 'plop'
     | 'clack'
     | 'bass'
-    | 'scooter', pitch?: number) => void;
+    | 'scooter'
+    | 'slot_tick'
+    | 'reel_stop'
+    | 'jackpot'
+    | 'evolution', pitch?: number) => void;
   onDiscovery?: (kind: 'weapon' | 'tome' | 'relic' | 'enemy' | 'boss', id: string) => void;
   onRunEnd?: (summary: RunSummary) => void;
 }
@@ -148,6 +165,8 @@ export class GameEngine {
   toasts: HudToast[] = [];
 
   currentChoices: UpgradeChoice[] = [];
+  pickedChoiceIndices: number[] = [];
+  levelUpRoll: LevelUpRoll | null = null;
   pendingChestReward: ChestReward | null = null;
   pendingUpgradeRarityBoost = 0;
   activeAnvilUid: number | null = null;
@@ -157,6 +176,7 @@ export class GameEngine {
   screenFlash = 0;
   screenFlashColor = '#ffffff';
   onboardingTimer = 0;
+  lastMinuteAnnounced = 0;
   chestsOpened = 0;
   elitesKilled = 0;
 
@@ -199,11 +219,14 @@ export class GameEngine {
     this.activeBossBannerTimer = 0;
     this.wrapPulseTimer = 0;
     this.currentChoices = [];
+    this.pickedChoiceIndices = [];
+    this.levelUpRoll = null;
     this.pendingChestReward = null;
     this.pendingUpgradeRarityBoost = 0;
     this.activeAnvilUid = null;
     this.anvilGraceTimer = 0;
     this.onboardingTimer = this.save.totalRuns === 0 ? 7.5 : 4.5;
+    this.lastMinuteAnnounced = 0;
     this.chestsOpened = 0;
     this.elitesKilled = 0;
 
@@ -259,6 +282,7 @@ export class GameEngine {
       slamming: false,
       slamCooldown: 0,
       jumpCooldown: 0,
+      jumpPadFatigue: 0,
       jumpBuffer: 0,
       coyoteTimer: 0.1,
       staticCharge: 0,
@@ -326,68 +350,91 @@ export class GameEngine {
       });
     }
 
+    const tryPlaceProp = (rad: number): { x: number; y: number } | null => {
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const x = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
+        const y = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
+        if (Math.hypot(x, y) < 240) continue;
+        if (this.props.some((ex) => Math.hypot(x - ex.x, y - ex.y) < ex.radius + rad + 28)) continue;
+        return { x, y };
+      }
+      return null;
+    };
+
     for (let i = 0; i < 36; i++) {
-      const x = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
-      const y = this.rng.range(-HALF_WORLD + 140, HALF_WORLD - 140);
-      if (Math.hypot(x, y) < 230) continue;
       if (map.feature === 'fairy_pads') {
         const r = this.rng.next();
+        const rad = r < 0.42 ? 31 : r < 0.72 ? 46 : 28;
+        const pos = tryPlaceProp(rad);
+        if (!pos) continue;
         if (r < 0.42) {
-          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x, y, w: 62, h: 62, radius: 31, color: '#ffd166', cooldown: 0 });
+          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x: pos.x, y: pos.y, w: 62, h: 62, radius: rad, color: '#ffd166', cooldown: 0 });
         } else if (r < 0.72) {
-          this.props.push({ uid: this.uidSeq++, kind: 'speed_breaker', x, y, w: 120, h: 26, radius: 46, color: '#f9a8d4' });
+          this.props.push({ uid: this.uidSeq++, kind: 'speed_breaker', x: pos.x, y: pos.y, w: 120, h: 26, radius: rad, color: '#f9a8d4' });
         } else {
-          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x, y, w: 56, h: 56, radius: 28, color: '#c4b5fd' });
+          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x: pos.x, y: pos.y, w: 56, h: 56, radius: rad, color: '#c4b5fd' });
         }
       } else if (map.feature === 'nali_bamboo') {
         const r = this.rng.next();
+        const rad = r < 0.36 ? 70 : r < 0.7 ? 24 : 31;
+        const pos = tryPlaceProp(rad);
+        if (!pos) continue;
         if (r < 0.36) {
-          this.props.push({ uid: this.uidSeq++, kind: 'nali_mist', x, y, w: 150, h: 120, radius: 70, color: '#a3e635' });
+          this.props.push({ uid: this.uidSeq++, kind: 'nali_mist', x: pos.x, y: pos.y, w: 150, h: 120, radius: rad, color: '#a3e635' });
         } else if (r < 0.7) {
-          this.props.push({ uid: this.uidSeq++, kind: 'bamboo_pillar', x, y, w: 46, h: 46, radius: 24, color: '#facc15' });
+          this.props.push({ uid: this.uidSeq++, kind: 'bamboo_pillar', x: pos.x, y: pos.y, w: 46, h: 46, radius: rad, color: '#facc15' });
         } else {
-          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x, y, w: 62, h: 62, radius: 31, color: '#84cc16', cooldown: 0 });
+          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x: pos.x, y: pos.y, w: 62, h: 62, radius: rad, color: '#84cc16', cooldown: 0 });
         }
       } else if (map.feature === 'europe_lanterns') {
         const r = this.rng.next();
+        const rad = r < 0.45 ? 66 : r < 0.78 ? 31 : 27;
+        const pos = tryPlaceProp(rad);
+        if (!pos) continue;
         if (r < 0.45) {
-          this.props.push({ uid: this.uidSeq++, kind: 'lantern_glow', x, y, w: 130, h: 130, radius: 66, color: '#fbbf24' });
+          this.props.push({ uid: this.uidSeq++, kind: 'lantern_glow', x: pos.x, y: pos.y, w: 130, h: 130, radius: rad, color: '#fbbf24' });
         } else if (r < 0.78) {
-          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x, y, w: 62, h: 62, radius: 31, color: '#fb7185', cooldown: 0 });
+          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x: pos.x, y: pos.y, w: 62, h: 62, radius: rad, color: '#fb7185', cooldown: 0 });
         } else {
-          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x, y, w: 54, h: 54, radius: 27, color: '#fcd34d' });
+          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x: pos.x, y: pos.y, w: 54, h: 54, radius: rad, color: '#fcd34d' });
         }
       } else if (map.feature === 'chalk_autos') {
         const r = this.rng.next();
+        const rad = r < 0.32 ? 70 : r < 0.56 ? 68 : r < 0.8 ? 31 : 26;
+        const pos = tryPlaceProp(rad);
+        if (!pos) continue;
         if (r < 0.32) {
-          this.props.push({ uid: this.uidSeq++, kind: 'zebra_strip', x, y, w: 180, h: 74, radius: 70, color: '#e2e8f0' });
+          this.props.push({ uid: this.uidSeq++, kind: 'zebra_strip', x: pos.x, y: pos.y, w: 180, h: 74, radius: rad, color: '#e2e8f0' });
         } else if (r < 0.56) {
-          this.props.push({ uid: this.uidSeq++, kind: 'chalk_fog', x, y, w: 150, h: 120, radius: 68, color: '#f8fafc' });
+          this.props.push({ uid: this.uidSeq++, kind: 'chalk_fog', x: pos.x, y: pos.y, w: 150, h: 120, radius: rad, color: '#f8fafc' });
         } else if (r < 0.8) {
-          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x, y, w: 62, h: 62, radius: 31, color: '#34d399', cooldown: 0 });
+          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x: pos.x, y: pos.y, w: 62, h: 62, radius: rad, color: '#34d399', cooldown: 0 });
         } else {
-          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x, y, w: 64, h: 42, radius: 26, color: '#86efac' });
+          this.props.push({ uid: this.uidSeq++, kind: 'obstacle', x: pos.x, y: pos.y, w: 64, h: 42, radius: rad, color: '#86efac' });
         }
       } else {
         const r = this.rng.next();
+        const rad = r < 0.36 ? 65 : r < 0.68 ? 56 : 31;
+        const pos = tryPlaceProp(rad);
+        if (!pos) continue;
         if (r < 0.36) {
-          this.props.push({ uid: this.uidSeq++, kind: 'static_rug', x, y, w: 150, h: 98, radius: 65, color: '#176670' });
+          this.props.push({ uid: this.uidSeq++, kind: 'static_rug', x: pos.x, y: pos.y, w: 150, h: 98, radius: rad, color: '#176670' });
         } else if (r < 0.68) {
           const ang = this.rng.pick([0, Math.PI / 2, Math.PI, -Math.PI / 2]);
           this.props.push({
             uid: this.uidSeq++,
             kind: 'escalator',
-            x,
-            y,
+            x: pos.x,
+            y: pos.y,
             w: 150,
             h: 58,
-            radius: 56,
+            radius: rad,
             dirX: Math.cos(ang),
             dirY: Math.sin(ang),
             color: '#67e8f9',
           });
         } else {
-          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x, y, w: 62, h: 62, radius: 31, color: '#fde047', cooldown: 0 });
+          this.props.push({ uid: this.uidSeq++, kind: 'jump_pad', x: pos.x, y: pos.y, w: 62, h: 62, radius: rad, color: '#fde047', cooldown: 0 });
         }
       }
     }
@@ -451,17 +498,17 @@ export class GameEngine {
     );
   }
   getAttackSpeedMult(): number {
-    return Math.max(0.32, (1 - this.getTomeLevel('tome_bell') * 0.09) / (1 + this.getTomeLevel('modulo') * 0.12));
+    return Math.max(0.45, (1 - this.getTomeLevel('tome_bell') * 0.08) / (1 + this.getTomeLevel('modulo') * 0.1));
   }
   getAreaMult(): number {
-    return 1 + this.getTomeLevel('topology') * 0.18;
+    return Math.min(1.55, 1 + this.getTomeLevel('topology') * 0.12);
   }
   getKnockbackMult(): number {
     return 1 + this.getTomeLevel('clutch_grip') * 0.2 + this.getRelicStacks('strict_teacher_glare') * 0.4;
   }
   getCritChance(): number {
     return Math.min(
-      0.88,
+      0.72,
       0.08 +
         this.getTomeLevel('qed') * 0.1 +
         this.getRelicStacks('flower_clutch') * 0.2 +
@@ -489,13 +536,15 @@ export class GameEngine {
   getMoveSpeed(): number {
     const p = this.player;
     const base = 225;
-    const mult =
+    const mult = Math.min(
+      1.85,
       1 +
-      (this.save.metaLevels.speed ?? 0) * 0.06 +
-      this.getTomeLevel('bhs_stroll') * 0.1 +
-      (p.chaiSpeedTimer > 0 ? 0.35 : 0) +
-      (p.happyMistTimer > 0 ? 0.18 : 0) +
-      (p.killSpeedTimer > 0 ? 0.24 : 0);
+        (this.save.metaLevels.speed ?? 0) * 0.06 +
+        this.getTomeLevel('bhs_stroll') * 0.1 +
+        (p.chaiSpeedTimer > 0 ? 0.35 : 0) +
+        (p.happyMistTimer > 0 ? 0.18 : 0) +
+        (p.killSpeedTimer > 0 ? 0.24 : 0)
+    );
     return base * mult * p.speedBoost;
   }
   getJumpVel(): number {
@@ -527,8 +576,25 @@ export class GameEngine {
       if (this.comboTimer <= 0) this.combo = 0;
     }
 
-    // Subtle progressive scaling (infinite!)
-    this.difficultyMult = 1 + this.timeSec / 160 + this.cursedLevel * 0.15 + this.loopNumber * 0.45;
+    // Progressive scaling tied to time, player level, curse & loops (+ exponential minute escalation!)
+    const levelPressure = Math.max(0, this.player.level - 1) * 0.16;
+    this.difficultyMult = 1 + this.timeSec / 85 + levelPressure + this.cursedLevel * 0.24 + this.loopNumber * 0.7;
+
+    const mins = Math.floor(this.timeSec / 60);
+    if (mins >= 1 && mins > this.lastMinuteAnnounced) {
+      this.lastMinuteAnnounced = mins;
+      const msg =
+        mins === 1
+          ? 'MIN 1: Enemies faster & tougher! 🔥'
+          : mins === 2
+          ? 'MIN 2: Horde speed + HP surging! ⚡'
+          : mins === 3
+          ? 'MIN 3: OVERTIME! Watch out! 💀'
+          : `MIN ${mins}: NIGHTMARE SWARM!! 🔥`;
+      this.pushToast(msg, '#e11d48', '⚠');
+      this.screenFlash = Math.max(this.screenFlash, 0.22);
+      this.screenFlashColor = '#ffe4e6';
+    }
 
     this.updatePlayer(dt, input);
     this.updateProps(dt);
@@ -552,6 +618,7 @@ export class GameEngine {
     p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     p.slamCooldown = Math.max(0, p.slamCooldown - dt);
     p.jumpCooldown = Math.max(0, p.jumpCooldown - dt);
+    p.jumpPadFatigue = Math.max(0, p.jumpPadFatigue - dt);
     p.chaiSpeedTimer = Math.max(0, p.chaiSpeedTimer - dt);
     p.happyMistTimer = Math.max(0, p.happyMistTimer - dt);
     p.scooterDashTimer = Math.max(0, p.scooterDashTimer - dt);
@@ -806,13 +873,16 @@ export class GameEngine {
       if (pr.cooldown && pr.cooldown > 0) pr.cooldown = Math.max(0, pr.cooldown - dt);
       const d = Math.hypot(p.x - pr.x, p.y - pr.y);
       if (pr.kind === 'jump_pad' && d < pr.radius + p.radius * 0.6 && p.z < 14 && (!pr.cooldown || pr.cooldown <= 0)) {
-        p.vz = this.getJumpVel() * 1.38;
+        const bounceMult = p.jumpPadFatigue > 0 ? 0.94 : 1.38;
+        p.vz = this.getJumpVel() * bounceMult;
         p.coyoteTimer = 0;
         p.squash = 1.45;
-        pr.cooldown = 0.65;
+        pr.cooldown = JUMP_PAD_COOLDOWN;
+        pr.maxCooldown = JUMP_PAD_COOLDOWN;
+        p.jumpPadFatigue = 1.4;
         this.callbacks.onSound?.('jump');
         this.burstParticles(pr.x, pr.y, 4, pr.color, 12, 'star', 190);
-        this.addFloat(pr.x, pr.y, 26, 'BOING!', '#d97706', 15, true);
+        this.addFloat(pr.x, pr.y, 26, bounceMult > 1 ? 'BOING!' : 'HOP', '#d97706', 14, bounceMult > 1);
       } else if (pr.kind === 'escalator' && d < pr.radius && p.z < 12) {
         p.vx += (pr.dirX ?? 1) * 560 * dt;
         p.vy += (pr.dirY ?? 0) * 560 * dt;
@@ -826,7 +896,17 @@ export class GameEngine {
         }
         p.happyMistTimer = 2.6;
       } else if (pr.kind === 'lantern_glow' && d < pr.radius) {
-        p.staticCharge = Math.min(100, p.staticCharge + dt * 10);
+        // Streets of Europe Warmth Aura: cozy speed, static spark & soft healing!
+        p.staticCharge = Math.min(100, p.staticCharge + dt * 14);
+        p.killSpeedTimer = Math.max(p.killSpeedTimer, 0.35);
+        if (!pr.cooldown || pr.cooldown <= 0) {
+          pr.cooldown = 1.6;
+          if (p.hp < p.maxHp) {
+            p.hp = Math.min(p.maxHp, p.hp + 3);
+            this.addFloat(p.x, p.y, 40, '+3 ✨', '#d97706', 11, false);
+          }
+          this.burstParticles(p.x, p.y, 16, '#fbbf24', 3, 'dot', 65);
+        }
       } else if ((pr.kind === 'obstacle' || pr.kind === 'bamboo_pillar') && p.z < 26 && d < pr.radius + p.radius) {
         const pushX = (p.x - pr.x) / (d || 1);
         const pushY = (p.y - pr.y) / (d || 1);
@@ -880,6 +960,8 @@ export class GameEngine {
                       ? 'Hey!! Who muted me?!'
                       : boss.id === 'viral'
                       ? 'Wait cardio? Leg day cancelled?!'
+                      : boss.id === 'lantern_baron'
+                      ? 'Who dimmed my courtyard?!'
                       : 'NOOO MY SHIELD!!';
                   boss.speechTimer = 3.2;
                   this.shake = 12;
@@ -912,7 +994,7 @@ export class GameEngine {
           s.used = true;
           this.cursedLevel += 1;
           const activeIds = new Set(this.bosses.map((b) => b.id));
-          const candidates: BossId[] = ['viral', 'false_infinity', 'exam_boss', 'dev', 'midnight_clock'];
+          const candidates: BossId[] = ['viral', 'false_infinity', 'lantern_baron', 'exam_boss', 'dev', 'midnight_clock'];
           const alt = candidates.find((id) => !activeIds.has(id)) ?? MAPS[this.mapId].bossId;
           this.spawnBoss(alt, true);
           this.pushToast(`DEV BELL RUNG! ${BOSSES[alt].name} arrived!`, '#e11d48', '🔔');
@@ -1066,55 +1148,63 @@ export class GameEngine {
 
   private fireHeadphonesBass(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'headphones_bass');
+    const evolved = Boolean(ow?.evolved);
     const def = WEAPONS.headphones_bass;
-    const rad = def.baseRange * this.getAreaMult() + lvl * 14;
-    const dmg = (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult();
+    const rad = (def.baseRange * this.getAreaMult() + lvl * 11) * (evolved ? 1.28 : 1);
+    const dmg = (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult() * (evolved ? 1.65 : 1);
     this.callbacks.onSound?.('bass');
-    this.shake = Math.max(this.shake, 5.5);
-    this.addParticle({ x: p.x, y: p.y, z: 10, vx: 0, vy: 0, vz: 0, size: rad, color: '#22d3ee', life: 0.3, maxLife: 0.3, shape: 'ring', rot: 0, rotSpeed: 0 });
-    this.addParticle({ x: p.x, y: p.y, z: 12, vx: 0, vy: 0, vz: 0, size: rad * 0.65, color: '#334155', life: 0.22, maxLife: 0.22, shape: 'ring', rot: 0, rotSpeed: 0 });
+    this.shake = Math.max(this.shake, evolved ? 7.5 : 5.5);
+    this.addParticle({ x: p.x, y: p.y, z: 10, vx: 0, vy: 0, vz: 0, size: rad, color: evolved ? '#10b981' : '#22d3ee', life: 0.3, maxLife: 0.3, shape: 'ring', rot: 0, rotSpeed: 0 });
+    this.addParticle({ x: p.x, y: p.y, z: 12, vx: 0, vy: 0, vz: 0, size: rad * 0.68, color: evolved ? '#06b6d4' : '#334155', life: 0.22, maxLife: 0.22, shape: 'ring', rot: 0, rotSpeed: 0 });
+    if (evolved) {
+      this.addParticle({ x: p.x, y: p.y, z: 14, vx: 0, vy: 0, vz: 0, size: rad * 0.42, color: '#22d3ee', life: 0.2, maxLife: 0.2, shape: 'ring', rot: 0, rotSpeed: 0 });
+    }
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - p.x, e.y - p.y);
       if (d <= rad + e.radius) {
-        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult(), false);
+        this.damageEnemy(e, dmg, (e.x - p.x) / (d || 1), (e.y - p.y) / (d || 1), def.knockback * this.getKnockbackMult() * (evolved ? 1.55 : 1), evolved);
       }
     }
     for (const b of this.bosses) {
-      if (Math.hypot(b.x - p.x, b.y - p.y) <= rad + b.radius) this.damageBoss(b, dmg, false);
+      if (Math.hypot(b.x - p.x, b.y - p.y) <= rad + b.radius) this.damageBoss(b, dmg, evolved);
     }
   }
 
   private fireDandiyaTwirl(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'dandiya_twirl');
+    const evolved = Boolean(ow?.evolved);
     const def = WEAPONS.dandiya_twirl;
-    const count = def.baseCount + Math.floor(lvl / 2);
-    const dmg = (def.baseDamage + (lvl - 1) * 8) * this.getDamageMult();
+    const count = evolved ? 8 : def.baseCount + Math.floor(lvl / 2);
+    const dmg = (def.baseDamage + (lvl - 1) * 8) * this.getDamageMult() * (evolved ? 1.6 : 1);
     this.callbacks.onSound?.('clack');
     for (let i = 0; i < count; i++) {
-      const ang = this.timeSec * 5 + (i / count) * Math.PI * 2;
+      const ang = this.timeSec * (evolved ? 6.5 : 5) + (i / count) * Math.PI * 2;
       this.projectiles.push({
         uid: this.uidSeq++,
         weaponId: 'dandiya_twirl',
-        x: p.x + Math.cos(ang) * 24,
-        y: p.y + Math.sin(ang) * 24,
+        x: p.x + Math.cos(ang) * (evolved ? 38 : 24),
+        y: p.y + Math.sin(ang) * (evolved ? 38 : 24),
         z: p.z + 18,
-        vx: Math.cos(ang) * 280,
-        vy: Math.sin(ang) * 280,
+        vx: Math.cos(ang) * (evolved ? 340 : 280),
+        vy: Math.sin(ang) * (evolved ? 340 : 280),
         vz: 0,
-        radius: 16 * this.getAreaMult(),
+        radius: (evolved ? 16 : 14) * Math.min(1.3, this.getAreaMult()),
         damage: dmg,
-        life: 0.55 + lvl * 0.05,
-        maxLife: 0.55 + lvl * 0.05,
-        pierce: 4 + lvl,
+        life: (evolved ? 0.85 : 0.55) + lvl * 0.05,
+        maxLife: (evolved ? 0.85 : 0.55) + lvl * 0.05,
+        pierce: evolved ? 14 : 4 + lvl,
         wrapsLeft: this.getTomeLevel('modulo'),
         maxWraps: this.getTomeLevel('modulo'),
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
-        accent: def.accent,
+        color: evolved ? '#ff6b00' : def.color,
+        accent: evolved ? '#fde047' : def.accent,
         label: '╱',
         hitIds: new Set(),
         rot: ang,
-        rotSpeed: 18,
+        rotSpeed: evolved ? 26 : 18,
+        evolved,
       });
     }
   }
@@ -1226,13 +1316,15 @@ export class GameEngine {
     const p = this.player;
     const ow = p.weapons.find((w) => w.id === 'chafa_clutch');
     const lvl = ow?.level ?? 1;
+    const evolved = Boolean(ow?.evolved);
+    const total = evolved ? Math.max(7, count + 4) : count;
     const def = WEAPONS.chafa_clutch;
-    const targets = this.getNearestTargets(count, def.baseRange * this.getAreaMult());
+    const targets = this.getNearestTargets(total, def.baseRange * this.getAreaMult() * (evolved ? 1.4 : 1));
     this.callbacks.onSound?.('snap');
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < total; i++) {
       const t = targets[i]!;
-      const ang = Math.atan2(t.y - p.y, t.x - p.x) + (count > 1 ? (i - (count - 1) / 2) * 0.14 : 0);
-      const speed = 420;
+      const ang = Math.atan2(t.y - p.y, t.x - p.x) + (total > 1 ? (i - (total - 1) / 2) * (evolved ? 0.22 : 0.14) : 0);
+      const speed = evolved ? 490 : 420;
       this.projectiles.push({
         uid: this.uidSeq++,
         weaponId: 'chafa_clutch',
@@ -1242,32 +1334,35 @@ export class GameEngine {
         vx: Math.cos(ang) * speed,
         vy: Math.sin(ang) * speed,
         vz: 0,
-        radius: 15 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 7) * this.getDamageMult(),
-        life: 1.5,
-        maxLife: 1.5,
-        pierce: 1 + Math.floor(lvl / 3),
-        wrapsLeft: this.getTomeLevel('modulo'),
-        maxWraps: this.getTomeLevel('modulo'),
+        radius: (evolved ? 16 : 13) * Math.min(1.3, this.getAreaMult()),
+        damage: (def.baseDamage + (lvl - 1) * 7) * this.getDamageMult() * (evolved ? 1.55 : 1),
+        life: evolved ? 1.9 : 1.5,
+        maxLife: evolved ? 1.9 : 1.5,
+        pierce: (evolved ? 5 : 1) + Math.floor(lvl / 3),
+        wrapsLeft: this.getTomeLevel('modulo') + (evolved ? 1 : 0),
+        maxWraps: this.getTomeLevel('modulo') + (evolved ? 1 : 0),
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
-        accent: def.accent,
+        color: evolved ? '#ff2e88' : def.color,
+        accent: evolved ? '#fbbf24' : def.accent,
         cutout: def.cutout,
         latch: true,
         hitIds: new Set(),
         rot: ang,
-        rotSpeed: 9,
-        homing: this.getRelicStacks('eigen_arrow') * 2.8,
+        rotSpeed: evolved ? 15 : 9,
+        homing: this.getRelicStacks('eigen_arrow') * 2.8 + (evolved ? 3.8 : 0),
+        evolved,
       });
     }
   }
 
   private fireStaticArc(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'static_arc');
+    const evolved = Boolean(ow?.evolved);
     const def = WEAPONS.static_arc;
-    const range = def.baseRange * (1 + this.getTomeLevel('tome_induction') * 0.22) * this.getAreaMult();
-    const bounces = 2 + Math.floor(lvl / 2) + this.getTomeLevel('tome_induction') + (p.hasHoldMyHand ? 2 : 0);
-    const dmg = (def.baseDamage + (lvl - 1) * 8) * this.getDamageMult() * (p.hasHoldMyHand ? 1.35 : 1);
+    const range = def.baseRange * (1 + this.getTomeLevel('tome_induction') * 0.22) * this.getAreaMult() * (evolved ? 1.4 : 1);
+    const bounces = (evolved ? 10 : 2 + Math.floor(lvl / 2)) + this.getTomeLevel('tome_induction') + (p.hasHoldMyHand ? 2 : 0);
+    const dmg = (def.baseDamage + (lvl - 1) * 8) * this.getDamageMult() * (p.hasHoldMyHand ? 1.35 : 1) * (evolved ? 1.55 : 1);
     const visited = new Set<number>();
     let curX = p.x;
     let curY = p.y;
@@ -1286,8 +1381,8 @@ export class GameEngine {
       }
       if (bestE) {
         visited.add(bestE.uid);
-        this.addArc(curX, curY, bestE.x, bestE.y, p.hasHoldMyHand ? '#fb7185' : '#22d3ee', p.hasHoldMyHand ? 4 : 3);
-        this.damageEnemy(bestE, dmg, (bestE.x - curX) / (bestD || 1), (bestE.y - curY) / (bestD || 1), def.knockback * this.getKnockbackMult(), false);
+        this.addArc(curX, curY, bestE.x, bestE.y, evolved ? '#06b6d4' : p.hasHoldMyHand ? '#fb7185' : '#22d3ee', evolved ? 3.8 : p.hasHoldMyHand ? 3.4 : 2.8);
+        this.damageEnemy(bestE, dmg, (bestE.x - curX) / (bestD || 1), (bestE.y - curY) / (bestD || 1), def.knockback * this.getKnockbackMult(), evolved);
         curX = bestE.x;
         curY = bestE.y;
         struckAny = true;
@@ -1295,8 +1390,8 @@ export class GameEngine {
         const b = this.bosses.find((bo) => !visited.has(bo.uid) && Math.hypot(bo.x - curX, bo.y - curY) < range * 1.2);
         if (b) {
           visited.add(b.uid);
-          this.addArc(curX, curY, b.x, b.y, p.hasHoldMyHand ? '#fb7185' : '#67e8f9', 4.5);
-          this.damageBoss(b, dmg, false);
+          this.addArc(curX, curY, b.x, b.y, evolved ? '#f472b6' : p.hasHoldMyHand ? '#fb7185' : '#67e8f9', evolved ? 6 : 4.5);
+          this.damageBoss(b, dmg, evolved);
           curX = b.x;
           curY = b.y;
           struckAny = true;
@@ -1304,15 +1399,20 @@ export class GameEngine {
         break;
       }
     }
-    if (struckAny) this.callbacks.onSound?.('zap');
+    if (struckAny) {
+      this.callbacks.onSound?.('zap');
+      if (evolved && p.hp < p.maxHp) p.hp = Math.min(p.maxHp, p.hp + 2);
+    }
   }
 
   private fireCyclicRing(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'cyclic_ring');
+    const evolved = Boolean(ow?.evolved);
     const def = WEAPONS.cyclic_ring;
-    const count = def.baseCount + Math.floor(lvl / 2);
-    const wraps = 1 + this.getWrapBonus() + Math.floor(lvl / 3);
-    const labels = ['ℤ', '-1', '0', '+1', '∞', 'mod'];
+    const count = (def.baseCount + Math.floor(lvl / 2)) + (evolved ? 2 : 0);
+    const wraps = evolved ? 6 : 1 + this.getWrapBonus() + Math.floor(lvl / 3);
+    const labels = evolved ? ['ℤ∞', 'MOD', '∞!', 'ℤ+'] : ['ℤ', '-1', '0', '+1', '∞', 'mod'];
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + this.timeSec * 0.9;
       this.projectiles.push({
@@ -1321,38 +1421,42 @@ export class GameEngine {
         x: p.x,
         y: p.y,
         z: p.z + 18,
-        vx: Math.cos(ang) * 330,
-        vy: Math.sin(ang) * 330,
+        vx: Math.cos(ang) * (evolved ? 380 : 330),
+        vy: Math.sin(ang) * (evolved ? 380 : 330),
         vz: 0,
-        radius: 15 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult(),
+        radius: (evolved ? 15 : 13) * Math.min(1.28, this.getAreaMult()),
+        damage: (def.baseDamage + (lvl - 1) * 9) * this.getDamageMult() * (evolved ? 1.55 : 1),
         life: 2.8 + wraps * 0.55,
         maxLife: 2.8 + wraps * 0.55,
-        pierce: 2 + Math.floor(lvl / 2),
+        pierce: (evolved ? 6 : 2) + Math.floor(lvl / 2),
         wrapsLeft: wraps,
         maxWraps: wraps,
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
-        accent: def.accent,
+        color: evolved ? '#7c3aed' : def.color,
+        accent: evolved ? '#c084fc' : def.accent,
         label: labels[(i + lvl) % labels.length],
         hitIds: new Set(),
         rot: 0,
-        rotSpeed: 6,
-        homing: this.getRelicStacks('eigen_arrow') * 2.2,
+        rotSpeed: evolved ? 12 : 6,
+        homing: this.getRelicStacks('eigen_arrow') * 2.2 + (evolved ? 1.4 : 0),
+        evolved,
+        wrapExplode: evolved,
       });
     }
   }
 
   private fireRedPenSlash(lvl: number): void {
     const p = this.player;
+    const ow = p.weapons.find((w) => w.id === 'red_pen_slash');
+    const evolved = Boolean(ow?.evolved);
     const def = WEAPONS.red_pen_slash;
     const targets = this.getNearestTargets(1, def.baseRange);
     const baseAng = Math.atan2(targets[0]!.y - p.y, targets[0]!.x - p.x);
-    const lanes = 1 + Math.floor(lvl / 2);
-    const wraps = this.getWrapBonus();
+    const lanes = evolved ? 5 : 1 + Math.floor(lvl / 2);
+    const wraps = this.getWrapBonus() + (evolved ? 1 : 0);
     this.callbacks.onSound?.('snap');
     for (let i = 0; i < lanes; i++) {
-      const offset = (i - (lanes - 1) / 2) * 0.14;
+      const offset = (i - (lanes - 1) / 2) * (evolved ? 0.16 : 0.14);
       const ang = baseAng + offset;
       this.projectiles.push({
         uid: this.uidSeq++,
@@ -1360,23 +1464,25 @@ export class GameEngine {
         x: p.x,
         y: p.y,
         z: p.z + 16,
-        vx: Math.cos(ang) * 610,
-        vy: Math.sin(ang) * 610,
+        vx: Math.cos(ang) * (evolved ? 680 : 610),
+        vy: Math.sin(ang) * (evolved ? 680 : 610),
         vz: 0,
-        radius: 13 * this.getAreaMult(),
-        damage: (def.baseDamage + (lvl - 1) * 11) * this.getDamageMult(),
-        life: 2.0,
-        maxLife: 2.0,
-        pierce: 8 + lvl * 2,
+        radius: (evolved ? 13 : 11) * Math.min(1.28, this.getAreaMult()),
+        damage: (def.baseDamage + (lvl - 1) * 11) * this.getDamageMult() * (evolved ? 1.55 : 1),
+        life: evolved ? 2.4 : 2.0,
+        maxLife: evolved ? 2.4 : 2.0,
+        pierce: (evolved ? 18 : 8) + lvl * 2,
         wrapsLeft: wraps,
         maxWraps: wraps,
         knockback: def.knockback * this.getKnockbackMult(),
-        color: def.color,
-        accent: def.accent,
-        label: i % 2 === 0 ? '✓' : '✗',
+        color: evolved ? '#dc2626' : def.color,
+        accent: evolved ? '#fbbf24' : def.accent,
+        label: evolved ? '100' : i % 2 === 0 ? '✓' : '✗',
         hitIds: new Set(),
         rot: ang,
         rotSpeed: 0,
+        isCrit: evolved,
+        evolved,
       });
     }
   }
@@ -1581,7 +1687,15 @@ export class GameEngine {
           p.wraps += 1;
           this.wrapPulseTimer = 0.25;
           this.callbacks.onSound?.('wrap');
-          this.burstParticles(pr.x, pr.y, pr.z, '#a78bfa', 5, 'square', 90);
+          this.burstParticles(pr.x, pr.y, pr.z, '#a78bfa', pr.wrapExplode ? 12 : 5, 'square', pr.wrapExplode ? 160 : 90);
+          if (pr.wrapExplode) {
+            this.addParticle({ x: pr.x, y: pr.y, z: 6, vx: 0, vy: 0, vz: 0, size: 115, color: '#c084fc', life: 0.28, maxLife: 0.28, shape: 'ring', rot: 0, rotSpeed: 0 });
+            for (const o of this.enemies) {
+              if (Math.hypot(o.x - pr.x, o.y - pr.y) < 115) {
+                this.damageEnemy(o, pr.damage * 0.75, 0, 0, 140, true);
+              }
+            }
+          }
           if (pr.wrapsLeft === 0) {
             this.addFloat(pr.x, pr.y, 20, 'mod∞', '#7c3aed', 11, false);
           }
@@ -1657,10 +1771,10 @@ export class GameEngine {
     this.eliteSpawnCooldown = Math.max(0, this.eliteSpawnCooldown - dt);
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && this.enemies.length < MAX_ENEMIES) {
-      const rate = Math.max(0.24, 0.92 / Math.sqrt(this.difficultyMult));
+      const rate = Math.max(0.18, 0.86 / Math.sqrt(this.difficultyMult));
       this.spawnTimer = rate;
-      const batch = Math.min(6, 1 + Math.floor(this.difficultyMult * 1.15));
-      const maxActiveElites = 2 + Math.min(2, this.loopNumber);
+      const batch = Math.min(8, 2 + Math.floor(this.difficultyMult * 1.15));
+      const maxActiveElites = 3 + Math.min(3, this.loopNumber);
       let activeElites = this.enemies.reduce((n, e) => n + (e.elite ? 1 : 0), 0);
 
       for (let i = 0; i < batch && this.enemies.length < MAX_ENEMIES; i++) {
@@ -1686,7 +1800,7 @@ export class GameEngine {
         const elite = canElite && this.rng.chance(0.28 + this.cursedLevel * 0.05);
         if (elite) {
           activeElites += 1;
-          this.eliteSpawnCooldown = Math.max(14, 24 - this.cursedLevel * 1.2);
+          this.eliteSpawnCooldown = Math.max(11, 20 - this.cursedLevel * 1.2);
         }
         this.spawnEnemy(picked.id, this.player.x + Math.cos(ang) * dist, this.player.y + Math.sin(ang) * dist, elite);
       }
@@ -1694,7 +1808,7 @@ export class GameEngine {
 
     if (this.timeSec >= this.nextBossTime && this.bosses.length < 2) {
       this.bossesSpawnedCount += 1;
-      const bossOrder: BossId[] = [MAPS[this.mapId].bossId, 'dev', 'viral', 'false_infinity', 'exam_boss', 'midnight_clock'];
+      const bossOrder: BossId[] = [MAPS[this.mapId].bossId, 'dev', 'viral', 'false_infinity', 'lantern_baron', 'exam_boss', 'midnight_clock'];
       let bId = this.bossesSpawnedCount === 1 ? MAPS[this.mapId].bossId : bossOrder[(this.bossesSpawnedCount - 1) % bossOrder.length]!;
       if (this.bossesSpawnedCount === 3 || this.timeSec >= 290) {
         if (!this.bossesKilled.includes('midnight_clock')) bId = 'midnight_clock';
@@ -1706,7 +1820,11 @@ export class GameEngine {
 
   private spawnEnemy(id: EnemyId, x: number, y: number, elite = false): EnemyEntity {
     const def = ENEMIES[id];
-    const hpScale = Math.pow(this.difficultyMult, 1.18) * (elite ? 4.2 : 1.15);
+    const diff = DIFFICULTIES[this.save.difficulty ?? 'normal'];
+    const timeMin = this.timeSec / 60;
+    const overtimeHp = Math.pow(1.42, Math.max(0, timeMin - 0.45));
+    const hpScale = Math.pow(this.difficultyMult, 1.56) * overtimeHp * (elite ? 4.8 : 1.65) * diff.hp;
+    const speedScale = 1 + Math.min(2.2, (this.difficultyMult - 1) * 0.22 + timeMin * 0.22);
     const e: EnemyEntity = {
       uid: this.uidSeq++,
       id,
@@ -1719,8 +1837,8 @@ export class GameEngine {
       hp: Math.round(def.hp * hpScale),
       maxHp: Math.round(def.hp * hpScale),
       radius: elite ? def.radius * 1.28 : def.radius,
-      speed: def.speed * (1 + (this.difficultyMult - 1) * 0.25) * (elite ? 1.16 : 1),
-      damage: Math.round(def.damage * (1 + (this.difficultyMult - 1) * 0.42)),
+      speed: def.speed * speedScale * (elite ? 1.18 : 1) * diff.speed,
+      damage: Math.round(def.damage * (1 + (this.difficultyMult - 1) * 0.54 + timeMin * 0.22) * diff.dmg),
       xp: def.xp * (elite ? 3 : 1),
       coins: def.coins * (elite ? 3 : 1),
       flash: 0,
@@ -1745,8 +1863,15 @@ export class GameEngine {
     const ang = this.rng.range(0, Math.PI * 2);
     const x = Math.max(-HALF_WORLD + 220, Math.min(HALF_WORLD - 220, this.player.x + Math.cos(ang) * 320));
     const y = Math.max(-HALF_WORLD + 220, Math.min(HALF_WORLD - 220, this.player.y + Math.sin(ang) * 320));
-    const hp = Math.round(def.hp * (0.9 + this.difficultyMult * 0.55) * (cursed ? 0.9 : 1));
-    const roasts = id === 'dev' && this.save.devRoastsCustom.length > 0 ? this.save.devRoastsCustom : def.roasts;
+    const diff = DIFFICULTIES[this.save.difficulty ?? 'normal'];
+    const overtimeBossHp = Math.pow(1.36, Math.max(0, this.timeSec / 60 - 0.5));
+    const hp = Math.round(def.hp * (1.1 + Math.pow(this.difficultyMult, 1.38) * 0.78) * overtimeBossHp * (cursed ? 0.95 : 1) * diff.hp);
+    const roasts =
+      id === 'dev' && this.save.devRoastsCustom.length > 0
+        ? this.save.devRoastsCustom
+        : id === 'viral' && this.save.viralRoastsCustom.length > 0
+        ? this.save.viralRoastsCustom
+        : def.roasts;
 
     const b: BossEntity = {
       uid: this.uidSeq++,
@@ -1819,18 +1944,23 @@ export class GameEngine {
       const dx = p.x - e.x;
       const dy = p.y - e.y;
       const d = Math.hypot(dx, dy) || 1;
-      const slow = e.latchedTimer > 0 ? 0.35 : 1;
+      // Crowd-control resistance ramps up over time so clutches/stuns can't permfreeze late hordes
+      const ccDecay = Math.max(0.28, 1 / (1 + Math.max(0, this.timeSec - 50) / 100));
+      const slow = e.latchedTimer > 0 ? Math.max(0.72, 1 - 0.65 * ccDecay) : 1;
+      // Live speed surge: even already-spawned enemies pick up speed as time climbs!
+      const liveSpeed = e.speed * (1 + Math.min(1.5, Math.max(0, this.timeSec - 45) / 130));
 
       if (e.stunTimer <= 0) {
         if (def.behavior === 'zigzag') {
           const perp = Math.sin(e.phase * 1.4) * 0.9;
-          e.vx += (((dx / d) - (dy / d) * perp) * e.speed * slow - e.vx) * Math.min(1, dt * 6);
-          e.vy += (((dy / d) + (dx / d) * perp) * e.speed * slow - e.vy) * Math.min(1, dt * 6);
+          e.vx += (((dx / d) - (dy / d) * perp) * liveSpeed * slow - e.vx) * Math.min(1, dt * 6);
+          e.vy += (((dy / d) + (dx / d) * perp) * liveSpeed * slow - e.vy) * Math.min(1, dt * 6);
         } else if (def.behavior === 'charger') {
           e.stateTimer -= dt;
           if (e.charging) {
-            e.vx = e.chargeDirX * 365;
-            e.vy = e.chargeDirY * 365;
+            const chargeSpd = 365 * (1 + Math.min(0.65, this.timeSec / 280));
+            e.vx = e.chargeDirX * chargeSpd;
+            e.vy = e.chargeDirY * chargeSpd;
             if (e.stateTimer <= 0) {
               e.charging = false;
               e.stateTimer = 2.6;
@@ -1845,8 +1975,8 @@ export class GameEngine {
               this.callbacks.onSound?.('horn');
             }
           } else {
-            e.vx += ((dx / d) * e.speed * slow - e.vx) * Math.min(1, dt * 5);
-            e.vy += ((dy / d) * e.speed * slow - e.vy) * Math.min(1, dt * 5);
+            e.vx += ((dx / d) * liveSpeed * slow - e.vx) * Math.min(1, dt * 5);
+            e.vy += ((dy / d) * liveSpeed * slow - e.vy) * Math.min(1, dt * 5);
             if (e.stateTimer <= 0 && d < 420) {
               e.telegraph = 0.65;
               e.chargeDirX = dx / d;
@@ -1869,8 +1999,8 @@ export class GameEngine {
         } else if (def.behavior === 'drone') {
           const targetD = 190;
           const moveSign = d > targetD ? 1 : -0.4;
-          e.vx += ((dx / d) * e.speed * moveSign * slow - e.vx) * Math.min(1, dt * 5);
-          e.vy += ((dy / d) * e.speed * moveSign * slow - e.vy) * Math.min(1, dt * 5);
+          e.vx += ((dx / d) * liveSpeed * moveSign * slow - e.vx) * Math.min(1, dt * 5);
+          e.vy += ((dy / d) * liveSpeed * moveSign * slow - e.vy) * Math.min(1, dt * 5);
           e.stateTimer -= dt;
           if (e.stateTimer <= 0 && d < 360) {
             e.stateTimer = 3.2;
@@ -1886,9 +2016,29 @@ export class GameEngine {
               color: '#f472b6',
             });
           }
+        } else if (def.behavior === 'barricade') {
+          // BHS parking cones sit stubbornly stationary — jump right over them!
+          e.vx *= Math.pow(0.04, dt);
+          e.vy *= Math.pow(0.04, dt);
+        } else if (def.behavior === 'blink') {
+          // Imaginary Unit (i) phase-shifts sideways off the real line!
+          e.stateTimer -= dt;
+          e.vx += ((dx / d) * liveSpeed * slow - e.vx) * Math.min(1, dt * 6);
+          e.vy += ((dy / d) * liveSpeed * slow - e.vy) * Math.min(1, dt * 6);
+          if (e.stateTimer <= 0 && d < 380) {
+            e.stateTimer = this.rng.range(2.2, 3.3);
+            const side = this.rng.chance(0.5) ? 1 : -1;
+            const perpX = -(dy / d) * side;
+            const perpY = (dx / d) * side;
+            this.addParticle({ x: e.x, y: e.y, z: 8, vx: 0, vy: 0, vz: 0, size: 32, color: '#67e8f9', life: 0.25, maxLife: 0.25, shape: 'ring', rot: 0, rotSpeed: 0 });
+            e.x = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, e.x + perpX * 82));
+            e.y = Math.max(-HALF_WORLD + 40, Math.min(HALF_WORLD - 40, e.y + perpY * 82));
+            this.burstParticles(e.x, e.y, 10, '#818cf8', 6, 'square', 110);
+            this.addFloat(e.x, e.y, e.radius + 14, 'i!', '#4f46e5', 12, false);
+          }
         } else {
-          e.vx += ((dx / d) * e.speed * slow - e.vx) * Math.min(1, dt * 6);
-          e.vy += ((dy / d) * e.speed * slow - e.vy) * Math.min(1, dt * 6);
+          e.vx += ((dx / d) * liveSpeed * slow - e.vx) * Math.min(1, dt * 6);
+          e.vy += ((dy / d) * liveSpeed * slow - e.vy) * Math.min(1, dt * 6);
         }
       } else {
         e.vx *= Math.pow(0.08, dt);
@@ -1969,13 +2119,14 @@ export class GameEngine {
       const dy = p.y - b.y;
       const d = Math.hypot(dx, dy) || 1;
 
+      const bossSpeedMult = 1 + Math.min(1.15, (this.timeSec / 60) * 0.22);
       if (b.dashTimer > 0) {
         b.dashTimer -= dt;
-        b.vx = b.dashDirX * 320;
-        b.vy = b.dashDirY * 320;
+        b.vx = b.dashDirX * 320 * bossSpeedMult;
+        b.vy = b.dashDirY * 320 * bossSpeedMult;
       } else {
-        b.vx += ((dx / d) * def.speed - b.vx) * Math.min(1, dt * 4);
-        b.vy += ((dy / d) * def.speed - b.vy) * Math.min(1, dt * 4);
+        b.vx += ((dx / d) * def.speed * bossSpeedMult - b.vx) * Math.min(1, dt * 4);
+        b.vy += ((dy / d) * def.speed * bossSpeedMult - b.vy) * Math.min(1, dt * 4);
       }
       b.x = Math.max(-HALF_WORLD + 80, Math.min(HALF_WORLD - 80, b.x + b.vx * dt));
       b.y = Math.max(-HALF_WORLD + 80, Math.min(HALF_WORLD - 80, b.y + b.vy * dt));
@@ -1985,7 +2136,12 @@ export class GameEngine {
       }
 
       if (b.speechTimer <= 0 && this.rng.chance(dt * 0.25)) {
-        const list = b.id === 'dev' && this.save.devRoastsCustom.length > 0 ? this.save.devRoastsCustom : def.roasts;
+        const list =
+          b.id === 'dev' && this.save.devRoastsCustom.length > 0
+            ? this.save.devRoastsCustom
+            : b.id === 'viral' && this.save.viralRoastsCustom.length > 0
+            ? this.save.viralRoastsCustom
+            : def.roasts;
         b.speechText = this.rng.pick(list);
         b.speechTimer = 3.0;
       }
@@ -2018,7 +2174,18 @@ export class GameEngine {
               knockback: 0,
               color: def.color,
               accent: def.accent,
-              label: b.id === 'dev' ? '!' : b.id === 'viral' ? 'KG' : b.id === 'false_infinity' ? '.14' : b.id === 'exam_boss' ? 'F!' : '12',
+              label:
+                b.id === 'dev'
+                  ? '!'
+                  : b.id === 'viral'
+                  ? 'KG'
+                  : b.id === 'false_infinity'
+                  ? '.14'
+                  : b.id === 'lantern_baron'
+                  ? '✦'
+                  : b.id === 'exam_boss'
+                  ? 'F!'
+                  : '12',
               hitIds: new Set(),
               rot: 0,
               rotSpeed: 4,
@@ -2088,7 +2255,9 @@ export class GameEngine {
     e.flash = 0.1;
     this.damageDone += finalDmg;
 
-    const kbResist = e.elite ? 0.45 : def.behavior === 'tank' ? 0.3 : 1;
+    // Adaptive knockback resistance so late-game builds can't permastun enemies off-screen!
+    const baseKb = e.elite ? 0.42 : def.behavior === 'tank' ? 0.25 : 1;
+    const kbResist = baseKb * Math.max(0.32, 1 / (1 + (this.difficultyMult - 1) * 0.28));
     e.vx += dirX * knockback * kbResist;
     e.vy += dirY * knockback * kbResist;
 
@@ -2122,13 +2291,35 @@ export class GameEngine {
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     if (this.getRelicStacks('mikasa_scarf') > 0) p.killSpeedTimer = 1.1;
 
-    this.burstParticles(e.x, e.y, 10, def.color, 9, 'star', 175);
+    // Juicy expanding pop-ring + flying shards on every enemy kill!
+    this.addParticle({
+      x: e.x,
+      y: e.y,
+      z: 6,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      size: e.radius * (e.elite ? 3.2 : 2.1),
+      color: e.elite ? '#facc15' : def.color,
+      life: e.elite ? 0.34 : 0.22,
+      maxLife: e.elite ? 0.34 : 0.22,
+      shape: 'ring',
+      rot: 0,
+      rotSpeed: 0,
+    });
+    this.burstParticles(e.x, e.y, 10, def.color, e.elite ? 18 : 11, e.elite ? 'confetti' : 'star', e.elite ? 240 : 195);
+    if (this.combo === 10 || this.combo === 25 || this.combo === 50) {
+      this.addFloat(p.x, p.y, 52, `${this.combo}× COMBO!`, '#ff4d8d', 18, true);
+    }
     this.spawnPickup('xp', e.x, e.y, e.xp, e.elite ? '#f472b6' : '#38bdf8');
     if (this.rng.chance(e.elite ? 0.85 : 0.16)) {
       this.spawnPickup('coin', e.x + this.rng.range(-10, 10), e.y + this.rng.range(-10, 10), e.elite ? Math.min(8, e.coins) : Math.max(1, Math.round(e.coins * 0.7)), '#facc15');
     }
     if (e.elite) {
       this.elitesKilled += 1;
+      this.hitstop = Math.max(this.hitstop, 0.028);
+      this.shake = Math.max(this.shake, 6.5);
+      this.addFloat(e.x, e.y, e.radius + 22, 'ELITE!', '#f59e0b', 16, true);
       if (this.rng.chance(0.18)) {
         this.spawnPickup('chest', e.x, e.y, 0, '#facc15');
       } else {
@@ -2214,6 +2405,8 @@ export class GameEngine {
       this.pushToast('DEV MUTED!! Victory peace restored!', '#e11d48', '🔇');
     } else if (b.id === 'viral') {
       this.pushToast('VIRAL TIRED OUT!! Cardio wins! 💪', '#0284c7', '🏋');
+    } else if (b.id === 'lantern_baron') {
+      this.pushToast('COURTYARD SAVED!! Golden lights glow!', '#d97706', '🏮');
     } else if (b.id === 'midnight_clock' && !this.victoryTriggered) {
       this.victoryTriggered = true;
       this.pushToast('MOD 365 WRAPPED! Happy Dec 31st!!', '#f59e0b', '🎆');
@@ -2228,12 +2421,14 @@ export class GameEngine {
   damagePlayer(rawDmg: number): void {
     const p = this.player;
     if (p.invulnTimer > 0 || this.mode !== 'playing') return;
-    const reduce =
+    // Cap damage reduction at 55% max so stacking gloves + mandalas never makes you immune
+    const rawReduce =
       Math.pow(0.85, this.getRelicStacks('cold_hands_glove')) *
       Math.pow(0.88, this.getRelicStacks('mandala_blessing'));
+    const reduce = Math.max(0.45, rawReduce);
     const dmg = Math.max(1, Math.round(rawDmg * reduce));
     p.hp -= dmg;
-    p.invulnTimer = 0.62;
+    p.invulnTimer = 0.56;
     p.flashTimer = 0.25;
     this.shake = Math.max(this.shake, 9);
     this.callbacks.onSound?.('hurt');
@@ -2335,6 +2530,7 @@ export class GameEngine {
         if (pk.kind === 'xp') {
           const xpGain = Math.round(
             pk.value *
+              DIFFICULTIES[this.save.difficulty ?? 'normal'].xp *
               (1 +
                 (this.save.metaLevels.xp ?? 0) * 0.1 +
                 this.getTomeLevel('fc_attendance') * 0.18 +
@@ -2381,8 +2577,44 @@ export class GameEngine {
     return 'common';
   }
 
+  getReadyEvolutions(): EvolutionDef[] {
+    const out: EvolutionDef[] = [];
+    for (const eid of EVOLUTION_ORDER) {
+      const evo = EVOLUTIONS[eid];
+      const w = this.player.weapons.find((ow) => ow.id === evo.weaponId);
+      if (!w || w.evolved || w.level < evo.minWeaponLevel) continue;
+      if (this.getTomeLevel(evo.tomeId) >= 1) out.push(evo);
+    }
+    return out;
+  }
+
+  private rollLevelUpBonus(): LevelUpRoll {
+    const luck = this.getLuck();
+    const syms = ['🌼', '⚡', 'ℤ', '💎', '🍫', '⭐'];
+    const r = this.rng.next();
+    if (r < Math.min(0.24, 0.11 * luck)) {
+      const s = this.rng.pick(syms);
+      return { kind: 'triple', picksAllowed: 3, picksRemaining: 3, reels: [s, s, s], settled: false };
+    }
+    if (r < Math.min(0.62, 0.44 * luck)) {
+      const s = this.rng.pick(syms);
+      const other = this.rng.pick(syms.filter((x) => x !== s));
+      const reels: [string, string, string] = [s, s, other];
+      // Shuffle position so pair isn't always left two
+      const swap = this.rng.pick([0, 1, 2]);
+      const tmp = reels[2]!;
+      reels[2] = reels[swap]!;
+      reels[swap] = tmp;
+      return { kind: 'double', picksAllowed: 2, picksRemaining: 2, reels, settled: false };
+    }
+    const shuffled = [...syms].sort(() => this.rng.next() - 0.5);
+    return { kind: 'single', picksAllowed: 1, picksRemaining: 1, reels: [shuffled[0]!, shuffled[1]!, shuffled[2]!], settled: false };
+  }
+
   openLevelUpModal(): void {
     this.currentChoices = this.generateUpgradeChoices(3, this.pendingUpgradeRarityBoost);
+    this.pickedChoiceIndices = [];
+    this.levelUpRoll = this.rollLevelUpBonus();
     this.pendingUpgradeRarityBoost = 0;
     this.callbacks.onSound?.('levelup');
     this.setMode('levelup');
@@ -2392,6 +2624,7 @@ export class GameEngine {
     if (this.player.rerolls <= 0) return false;
     this.player.rerolls -= 1;
     this.currentChoices = this.generateUpgradeChoices(3, 0.2);
+    this.pickedChoiceIndices = [];
     this.callbacks.onSound?.('snap');
     return true;
   }
@@ -2399,14 +2632,46 @@ export class GameEngine {
   generateUpgradeChoices(count: number, rarityBoost = 0): UpgradeChoice[] {
     const p = this.player;
     const pool: UpgradeChoice[] = [];
+    const weightedPool: UpgradeChoice[] = [];
+
+    // Check any ready Weapon Evolutions first (guaranteed custom frame slot!)
+    const picked: UpgradeChoice[] = [];
+    const usedKeys = new Set<string>();
+    const readyEvos = this.getReadyEvolutions();
+    for (const evo of readyEvos) {
+      if (picked.length >= count) break;
+      const choice: UpgradeChoice = {
+        kind: 'evolution',
+        id: evo.weaponId,
+        evoId: evo.id,
+        name: evo.name,
+        subtitle: `EVOLUTION · ${WEAPONS[evo.weaponId].name}`,
+        icon: evo.icon,
+        cutout: evo.cutout,
+        rarity: 'mythic',
+        isNew: true,
+        color: evo.color,
+        effectLine: evo.effectText,
+        evoHint: '★ SUPER WEAPON READY!',
+      };
+      picked.push(choice);
+      usedKeys.add(`evolution:${evo.id}`);
+      usedKeys.add(`weapon:${evo.weaponId}`);
+    }
 
     // Weapons (max 4 active slots; once full, only offer upgrades to owned!)
     const canAddWeapon = p.weapons.length < 4;
     for (const id of WEAPON_ORDER) {
       const def = WEAPONS[id];
       const owned = p.weapons.find((w) => w.id === id);
-      if (owned) {
-        pool.push({
+      const evo = getEvolutionByWeapon(id);
+      const evoHint = evo && !owned?.evolved
+        ? owned
+          ? `Pairs w/ ${TOMES[evo.tomeId].name} (${owned.level}/${evo.minWeaponLevel})`
+          : `Evolves → ${evo.name}`
+        : undefined;
+      if (owned && !owned.evolved) {
+        const c: UpgradeChoice = {
           kind: 'weapon',
           id,
           name: def.name,
@@ -2417,9 +2682,14 @@ export class GameEngine {
           levelAfter: owned.level + 1,
           color: def.color,
           effectLine: `Power up · ${def.shortTag}`,
-        });
-      } else if (canAddWeapon) {
-        pool.push({
+          evoHint,
+        };
+        pool.push(c);
+        // Smart boost: push weapons toward their Evolution!
+        const weight = evo && owned.level < evo.minWeaponLevel ? (this.getTomeLevel(evo.tomeId) > 0 ? 4 : 2) : 1;
+        for (let k = 0; k < weight; k++) weightedPool.push(c);
+      } else if (!owned && canAddWeapon) {
+        const c: UpgradeChoice = {
           kind: 'weapon',
           id,
           name: def.name,
@@ -2431,7 +2701,10 @@ export class GameEngine {
           levelAfter: 1,
           color: def.color,
           effectLine: shortText(def.lore, 64),
-        });
+          evoHint,
+        };
+        pool.push(c);
+        weightedPool.push(c);
       }
     }
 
@@ -2439,7 +2712,10 @@ export class GameEngine {
     for (const id of TOME_ORDER) {
       const def = TOMES[id];
       const lvl = this.getTomeLevel(id);
-      pool.push({
+      const evo = getEvolutionByTome(id);
+      const matchingWeapon = evo ? p.weapons.find((w) => w.id === evo.weaponId && !w.evolved) : undefined;
+      const evoHint = evo && matchingWeapon ? `Evolves ${WEAPONS[evo.weaponId].name}!` : undefined;
+      const c: UpgradeChoice = {
         kind: 'tome',
         id,
         name: def.name,
@@ -2450,7 +2726,12 @@ export class GameEngine {
         isNew: lvl === 0,
         color: def.color,
         effectLine: def.effectText,
-      });
+        evoHint,
+      };
+      pool.push(c);
+      // Strongly boost missing matching Tome when player is already building the weapon!
+      const weight = matchingWeapon && lvl === 0 ? 4 : 1;
+      for (let k = 0; k < weight; k++) weightedPool.push(c);
     }
 
     // Relics (boost rare odds cleanly!)
@@ -2458,7 +2739,7 @@ export class GameEngine {
       const def = RELICS[id];
       const stacks = this.getRelicStacks(id);
       if (stacks >= MAX_RELIC_STACKS[id]) continue;
-      pool.push({
+      const c: UpgradeChoice = {
         kind: 'relic',
         id,
         name: def.name,
@@ -2469,19 +2750,18 @@ export class GameEngine {
         isNew: stacks === 0,
         color: def.color,
         effectLine: def.effectText,
-      });
+      };
+      pool.push(c);
+      weightedPool.push(c);
     }
 
-    // Pick weighted random unique cards ensuring variety (at least 1 weapon/tome feel)
-    const picked: UpgradeChoice[] = [];
-    const usedKeys = new Set<string>();
+    const srcPool = weightedPool.length > 0 ? weightedPool : pool;
     let guard = 0;
-    while (picked.length < count && guard < 120) {
+    while (picked.length < count && guard < 150) {
       guard += 1;
-      const cand = this.rng.pick(pool);
+      const cand = this.rng.pick(srcPool);
       const key = `${cand.kind}:${cand.id}`;
       if (usedKeys.has(key)) continue;
-      // Favor real-photo cutouts slightly so she definitely encounters them early!
       if (cand.id === 'teal_polo' || cand.id === 'flower_clutch') {
         usedKeys.add(key);
         picked.push(cand);
@@ -2506,9 +2786,27 @@ export class GameEngine {
     return picked;
   }
 
-  applyChoice(choice: UpgradeChoice): void {
+  private grantChoiceEffect(choice: UpgradeChoice): void {
     const p = this.player;
-    if (choice.kind === 'weapon') {
+    if (choice.kind === 'evolution' && choice.evoId) {
+      const evo = EVOLUTIONS[choice.evoId];
+      const existing = p.weapons.find((w) => w.id === evo.weaponId);
+      if (existing) {
+        existing.evolved = true;
+        existing.evolvedId = evo.id;
+        existing.evolvedName = evo.name;
+        existing.level += 1;
+      }
+      if (!this.save.discoveredEvolutions.includes(evo.id)) {
+        this.save.discoveredEvolutions.push(evo.id);
+      }
+      this.screenFlash = 0.72;
+      this.screenFlashColor = '#fef08a';
+      this.shake = 14;
+      this.callbacks.onSound?.('evolution');
+      this.pushToast(`EVOLVED: ${evo.name}! ★`, evo.color, evo.icon, evo.cutout);
+      this.burstParticles(p.x, p.y, 24, evo.color, 34, 'confetti', 310);
+    } else if (choice.kind === 'weapon') {
       const id = choice.id as WeaponId;
       const existing = p.weapons.find((w) => w.id === id);
       if (existing) existing.level += 1;
@@ -2527,9 +2825,42 @@ export class GameEngine {
       p.coins += 15;
     }
     this.checkSynergies();
+  }
+
+  applyChoice(choice: UpgradeChoice): void {
+    const idx = this.currentChoices.indexOf(choice);
+    if (idx >= 0 && this.pickedChoiceIndices.includes(idx)) return;
+    if (idx >= 0) this.pickedChoiceIndices.push(idx);
+    this.grantChoiceEffect(choice);
+
+    if (this.levelUpRoll && this.levelUpRoll.picksRemaining > 1) {
+      this.levelUpRoll.picksRemaining -= 1;
+      this.callbacks.onSound?.('snap');
+      // Refresh level-up modal cleanly so player picks their 2nd card!
+      this.setMode('levelup');
+      return;
+    }
+
     if (this.getRelicStacks('sticky_notes') > 0) {
       this.pushToast(`📝 "${this.rng.pick(STICKY_NOTE_MESSAGES)}"`, '#ca8a04', '📝');
     }
+    this.levelUpRoll = null;
+    this.pickedChoiceIndices = [];
+    this.setMode('playing');
+  }
+
+  claimAllLevelUpChoices(): void {
+    for (let i = 0; i < this.currentChoices.length; i++) {
+      if (this.pickedChoiceIndices.includes(i)) continue;
+      this.pickedChoiceIndices.push(i);
+      this.grantChoiceEffect(this.currentChoices[i]!);
+    }
+    this.callbacks.onSound?.('jackpot');
+    if (this.getRelicStacks('sticky_notes') > 0) {
+      this.pushToast(`📝 "${this.rng.pick(STICKY_NOTE_MESSAGES)}"`, '#ca8a04', '📝');
+    }
+    this.levelUpRoll = null;
+    this.pickedChoiceIndices = [];
     this.setMode('playing');
   }
 
@@ -2572,11 +2903,25 @@ export class GameEngine {
     this.chestsOpened += 1;
     this.callbacks.onSound?.('chest');
     const availableRelics = RELIC_ORDER.filter((id) => this.getRelicStacks(id) < MAX_RELIC_STACKS[id]);
+    const isJackpot = isBossChest ? this.rng.chance(0.45) : this.rng.chance(0.28);
+    const baseCoins = isBossChest ? 20 : 12;
+    const jackpotBonusCoins = isJackpot ? Math.round(this.rng.range(20, 46)) : 0;
+
     if (availableRelics.length === 0) {
-      this.player.coins += 20;
+      const total = baseCoins + 8 + jackpotBonusCoins;
+      this.player.coins += total;
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(this.player.maxHp * 0.15));
-      this.pushToast('Maxed Relics! +20 Coins & +15% HP', '#f59e0b', '💎');
-      this.burstParticles(this.player.x, this.player.y, 14, '#fde047', 16, 'confetti', 220);
+      this.pendingChestReward = {
+        kind: 'coins',
+        name: isJackpot ? 'JACKPOT COIN VAULT!' : 'Maxed Relics Cache',
+        icon: '💎',
+        rarity: isJackpot ? 'legendary' : 'rare',
+        desc: `+${total} Coins & +15% HP`,
+        color: '#f59e0b',
+        isJackpot,
+        jackpotBonusCoins: total,
+      };
+      this.setMode('chest');
       return;
     }
 
@@ -2591,21 +2936,17 @@ export class GameEngine {
         : this.rng.pick(availableRelics);
 
     const def = RELICS[pickedRelic];
-    const wasNew = this.getRelicStacks(pickedRelic) === 0;
     this.grantRelic(pickedRelic);
     const stacks = this.getRelicStacks(pickedRelic);
-    this.player.coins += isBossChest ? 20 : 12;
-    this.burstParticles(this.player.x, this.player.y, 14, def.color, 18, 'star', 210);
+    this.player.coins += baseCoins + jackpotBonusCoins;
+    this.burstParticles(this.player.x, this.player.y, 14, def.color, isJackpot ? 30 : 20, 'confetti', isJackpot ? 280 : 220);
 
-    const shouldModal =
-      isBossChest ||
-      wasNew ||
-      def.rarity === 'mythic' ||
-      def.rarity === 'legendary';
-
-    if (!shouldModal) {
-      this.pushToast(`Chest! ${def.name} ×${stacks} · +12`, def.color, def.icon, def.cutout);
-      return;
+    // Build tantalizing decoy reel entries for the gambling spin!
+    const reelItems: NonNullable<ChestReward['reelItems']> = [];
+    for (let i = 0; i < 12; i++) {
+      const rId = this.rng.pick(RELIC_ORDER);
+      const rd = RELICS[rId];
+      reelItems.push({ name: rd.name, icon: rd.icon, cutout: rd.cutout, color: rd.color, rarity: rd.rarity });
     }
 
     this.pendingChestReward = {
@@ -2614,8 +2955,11 @@ export class GameEngine {
       icon: def.icon,
       cutout: def.cutout,
       rarity: def.rarity,
-      desc: `${def.effectText}${stacks > 1 ? ` (×${stacks})` : ''}`,
+      desc: `${def.effectText}${stacks > 1 ? ` (×${stacks})` : ''}${isJackpot ? ` · +${baseCoins + jackpotBonusCoins} coins (${baseCoins} + ${jackpotBonusCoins} bonus!)` : ` · +${baseCoins} coins`}`,
       color: def.color,
+      isJackpot,
+      jackpotBonusCoins: baseCoins + jackpotBonusCoins,
+      reelItems,
     };
     this.setMode('chest');
   }
@@ -2800,13 +3144,17 @@ export class GameEngine {
 
   buildSummary(victory: boolean): RunSummary {
     const p = this.player;
+    const diff = DIFFICULTIES[this.save.difficulty ?? 'normal'];
     return {
       mapId: this.mapId,
       loopNumber: this.loopNumber,
       timeSec: Math.floor(this.timeSec),
       level: p.level,
       kills: p.kills,
-      coinsEarned: Math.max(10, Math.round(p.coins * 0.45 + this.timeSec * 0.18 + p.kills * 0.12 + this.bossesKilled.length * 35)),
+      coinsEarned: Math.max(
+        10,
+        Math.round((p.coins * 0.45 + this.timeSec * 0.18 + p.kills * 0.12 + this.bossesKilled.length * 35) * diff.coins)
+      ),
       maxCombo: this.maxCombo,
       bossesKilled: [...this.bossesKilled],
       devBeaten: this.bossesKilled.includes('dev'),
@@ -2815,6 +3163,8 @@ export class GameEngine {
       wrapsCount: p.wraps,
       bonksCount: p.bonks,
       victory,
+      difficulty: this.save.difficulty ?? 'normal',
+      evolutions: p.weapons.filter((w) => w.evolvedId).map((w) => w.evolvedId!),
       damageDone: Math.round(this.damageDone),
       weapons: p.weapons.map((w) => ({ id: w.id, level: w.level })),
       tomes: p.tomes.map((t) => ({ id: t.id, level: t.level })),

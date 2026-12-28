@@ -32,6 +32,11 @@ const CUTOUT_PATHS = [
   './assets/cutouts/dev-face.png',
   './assets/cutouts/viral-face.png',
   './assets/cutouts/trio-friends.jpg',
+  './assets/maps/bhs-map.jpg',
+  './assets/maps/osho-map.jpg',
+  './assets/maps/fc-road-map.jpg',
+  './assets/maps/europe-map.jpg',
+  './assets/maps/phoenix-map.jpg',
 ];
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -91,6 +96,10 @@ const engine = new GameEngine(save, {
       case 'clack': sound.playClack(); break;
       case 'bass': sound.playBass(); break;
       case 'scooter': sound.playScooter(); break;
+      case 'slot_tick': sound.playSlotTick(pitch ?? 0); break;
+      case 'reel_stop': sound.playReelStop(); break;
+      case 'jackpot': sound.playJackpot(); break;
+      case 'evolution': sound.playEvolution(); break;
     }
   },
   onDiscovery: (kind, id) => {
@@ -104,7 +113,8 @@ const engine = new GameEngine(save, {
 
 const startRun = (mapId: MapId) => {
   sound.unlock();
-  sound.setMusicKey(MAPS[mapId].musicKey);
+  sound.setMusicKey(MAPS[mapId].musicKey, mapId);
+  sound.setBossActive(false);
   engine.startRun(mapId);
   sound.startMusic();
 };
@@ -171,6 +181,13 @@ window.addEventListener('keydown', (e) => {
   } else if (engine.mode === 'anvil' && modalReady && k === 'escape') {
     engine.closeAnvil();
   } else if (engine.mode === 'levelup' && modalReady) {
+    if (engine.levelUpRoll && !engine.levelUpRoll.settled) {
+      if (k === ' ' || k === 'enter') {
+        const skipBtn = document.querySelector('#btn-skip-roll') as HTMLButtonElement | null;
+        skipBtn?.click();
+      }
+      return;
+    }
     const idx = ['1', '2', '3'].indexOf(k);
     if (idx >= 0 && engine.currentChoices[idx]) {
       engine.applyChoice(engine.currentChoices[idx]!);
@@ -281,6 +298,7 @@ function loop(ts: number): void {
 
   if (engine.mode === 'playing') {
     engine.step(dt, pendingInput);
+    sound.setBossActive(engine.bosses.length > 0);
   }
   pendingInput.jumpPressed = false;
   pendingInput.dashPressed = false;

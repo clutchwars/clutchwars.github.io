@@ -1,4 +1,4 @@
-import type { WeaponDef, WeaponId } from '../types.ts';
+import type { EvolutionDef, EvolutionId, WeaponDef, WeaponId } from '../types.ts';
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   chafa_clutch: {
@@ -220,3 +220,103 @@ export const WEAPON_ORDER: WeaponId[] = [
   'chalk_barrage',
   'sine_wave_chalk',
 ];
+
+export const EVOLUTIONS: Record<EvolutionId, EvolutionDef> = {
+  collar_storm: {
+    id: 'collar_storm',
+    weaponId: 'chafa_clutch',
+    tomeId: 'clutch_grip',
+    minWeaponLevel: 4,
+    name: 'Giant Collar Clamp Storm',
+    shortTag: 'EVOLVED ★',
+    icon: '🌼',
+    cutout: './assets/cutouts/flower-clutch.png',
+    color: '#ff2e88',
+    accent: '#fbbf24',
+    effectText: '7 Giant Clutches · Mega Latch + Homing Storm!',
+    lore: 'She clipped one yellow flower clutch onto his collar and accidentally summoned an unstoppable floral hurricane.',
+  },
+  garba_vortex: {
+    id: 'garba_vortex',
+    weaponId: 'dandiya_twirl',
+    tomeId: 'topology',
+    minWeaponLevel: 4,
+    name: 'Garba Vortex',
+    shortTag: 'EVOLVED ★',
+    icon: '🥢',
+    color: '#ff6b00',
+    accent: '#fde047',
+    effectText: '8 Blazing Dandiya Sticks · Giant Expanding Ring!',
+    lore: 'Spinning in flawless Navratri symmetry until the entire ground turns into one unstoppable festive tornado.',
+  },
+  zero_supernova: {
+    id: 'zero_supernova',
+    weaponId: 'cyclic_ring',
+    tomeId: 'modulo',
+    minWeaponLevel: 4,
+    name: 'Zero-Crossing Supernova',
+    shortTag: 'EVOLVED ★',
+    icon: 'ℤ',
+    color: '#7c3aed',
+    accent: '#c084fc',
+    effectText: '6× Edge Wrap · Detonates Purple Blast Every Wrap!',
+    lore: 'Final proof: integers wrap around from +∞ to -∞ with a literal supernova shockwave every time they cross the screen.',
+  },
+  monsoon_tesla: {
+    id: 'monsoon_tesla',
+    weaponId: 'static_arc',
+    tomeId: 'tome_induction',
+    minWeaponLevel: 4,
+    name: 'Winter Static Tempest',
+    shortTag: 'EVOLVED ★',
+    icon: '⚡',
+    color: '#06b6d4',
+    accent: '#fb7185',
+    effectText: '10-Target Web Lightning · Heals +2 HP Per Cast!',
+    lore: 'Peak December Phoenix Mall voltage! Chains pink-cyan lightning straight across the whole screen.',
+  },
+  concert_drop: {
+    id: 'concert_drop',
+    weaponId: 'headphones_bass',
+    tomeId: 'tome_bell',
+    minWeaponLevel: 4,
+    name: 'Festival Bass Drop',
+    shortTag: 'EVOLVED ★',
+    icon: '🎧',
+    cutout: './assets/cutouts/headphones.png',
+    color: '#10b981',
+    accent: '#06b6d4',
+    effectText: 'Triple Rainbow Sub-Bass Shockwave · Massive KB!',
+    lore: 'Volume illegally past 100%. Every bass drop shakes the floor tiles and sends bosses flying.',
+  },
+  final_verdict: {
+    id: 'final_verdict',
+    weaponId: 'red_pen_slash',
+    tomeId: 'qed',
+    minWeaponLevel: 4,
+    name: 'Full-Marks Red Barrage',
+    shortTag: 'EVOLVED ★',
+    icon: '💯',
+    color: '#dc2626',
+    accent: '#fbbf24',
+    effectText: '5-Lane 100/100 Laser Fan · Guaranteed Exploding Crits!',
+    lore: 'Flawless solution, zero partial-credit mercy. Fires 5 crimson grading beams stamping 100/100 straight through crowds.',
+  },
+};
+
+export const EVOLUTION_ORDER: EvolutionId[] = [
+  'collar_storm',
+  'garba_vortex',
+  'zero_supernova',
+  'monsoon_tesla',
+  'concert_drop',
+  'final_verdict',
+];
+
+export function getEvolutionByWeapon(id: WeaponId): EvolutionDef | undefined {
+  return EVOLUTION_ORDER.map((eid) => EVOLUTIONS[eid]).find((e) => e.weaponId === id);
+}
+
+export function getEvolutionByTome(id: string): EvolutionDef | undefined {
+  return EVOLUTION_ORDER.map((eid) => EVOLUTIONS[eid]).find((e) => e.tomeId === id);
+}

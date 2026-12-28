@@ -1,5 +1,38 @@
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
+export type DifficultyId = 'chill' | 'normal' | 'chaos';
+
+export type EvolutionId =
+  | 'collar_storm'
+  | 'garba_vortex'
+  | 'zero_supernova'
+  | 'monsoon_tesla'
+  | 'concert_drop'
+  | 'final_verdict';
+
+export interface EvolutionDef {
+  id: EvolutionId;
+  weaponId: WeaponId;
+  tomeId: TomeId;
+  minWeaponLevel: number;
+  name: string;
+  shortTag: string;
+  icon: string;
+  cutout?: string;
+  color: string;
+  accent: string;
+  effectText: string;
+  lore: string;
+}
+
+export interface LevelUpRoll {
+  kind: 'single' | 'double' | 'triple';
+  picksAllowed: number;
+  picksRemaining: number;
+  reels: [string, string, string];
+  settled: boolean;
+}
+
 export type MapId = 'bhs' | 'fc_road' | 'phoenix_mall' | 'osho_garden' | 'streets_of_europe';
 
 export type WeaponId =
@@ -64,7 +97,7 @@ export type EnemyId =
   | 'plain_milk'
   | 'macaque_bandit';
 
-export type BossId = 'dev' | 'viral' | 'false_infinity' | 'exam_boss' | 'midnight_clock';
+export type BossId = 'dev' | 'viral' | 'false_infinity' | 'lantern_baron' | 'exam_boss' | 'midnight_clock';
 
 export type ShrineKind = 'charge' | 'greed' | 'curse' | 'anvil' | 'hot_choc';
 
@@ -172,7 +205,7 @@ export interface MapDef {
 }
 
 export interface UpgradeChoice {
-  kind: 'weapon' | 'tome' | 'relic' | 'heal';
+  kind: 'weapon' | 'tome' | 'relic' | 'heal' | 'evolution';
   id: string;
   name: string;
   subtitle: string;
@@ -183,6 +216,8 @@ export interface UpgradeChoice {
   isNew?: boolean;
   color: string;
   effectLine: string;
+  evoHint?: string;
+  evoId?: EvolutionId;
 }
 
 export interface MetaUpgradeDef {
@@ -221,6 +256,8 @@ export interface RunSummary {
   wrapsCount: number;
   bonksCount: number;
   victory: boolean;
+  difficulty?: DifficultyId;
+  evolutions?: EvolutionId[];
   damageDone: number;
   weapons: Array<{ id: WeaponId; level: number }>;
   tomes: Array<{ id: TomeId; level: number }>;
@@ -255,7 +292,12 @@ export interface SaveData {
   openedLetters: string[];
   muted: boolean;
   musicEnabled: boolean;
+  difficulty: DifficultyId;
+  discoveredEvolutions: EvolutionId[];
   devRoastsCustom: string[];
+  viralRoastsCustom: string[];
+  mapBestLevel: Partial<Record<MapId, number>>;
+  mapBestTimeSec: Partial<Record<MapId, number>>;
   history: RunSummary[];
   bestLoopEver: number;
   highestCombo: number;
@@ -266,6 +308,9 @@ export interface OwnedWeapon {
   level: number;
   timer: number;
   phase: number;
+  evolved?: boolean;
+  evolvedId?: EvolutionId;
+  evolvedName?: string;
 }
 
 export interface OwnedTome {
@@ -300,6 +345,7 @@ export interface PlayerState {
   slamming: boolean;
   slamCooldown: number;
   jumpCooldown: number;
+  jumpPadFatigue: number;
   jumpBuffer: number;
   coyoteTimer: number;
   staticCharge: number; // 0..100
@@ -415,6 +461,8 @@ export interface ProjectileEntity {
   homing?: number;
   pullVortex?: boolean;
   isCrit?: boolean;
+  evolved?: boolean;
+  wrapExplode?: boolean;
 }
 
 export interface PickupEntity {
@@ -458,6 +506,7 @@ export interface ZoneProp {
   dirY?: number;
   color: string;
   cooldown?: number;
+  maxCooldown?: number;
 }
 
 export interface TelegraphZone {
@@ -540,4 +589,7 @@ export interface ChestReward {
   rarity: Rarity;
   desc: string;
   color: string;
+  isJackpot?: boolean;
+  jackpotBonusCoins?: number;
+  reelItems?: Array<{ name: string; icon: string; cutout?: string; color: string; rarity: Rarity }>;
 }

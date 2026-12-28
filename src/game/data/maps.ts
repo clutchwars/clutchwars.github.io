@@ -4,7 +4,7 @@ export const MAPS: Record<MapId, MapDef> = {
   bhs: {
     id: 'bhs',
     name: 'BHS Nights',
-    tagline: 'Baner · Metro viaduct & Cohesity skyline',
+    tagline: 'Baner · Metro viaduct & skyline',
     unlockHint: 'Unlocked',
     bgPrimary: '#fce8f3',
     bgSecondary: '#f3e1fa',
@@ -23,8 +23,8 @@ export const MAPS: Record<MapId, MapDef> = {
   osho_garden: {
     id: 'osho_garden',
     name: 'Osho Garden',
-    tagline: 'Koregaon Park · Bamboo stream & nali ki baas!',
-    unlockHint: 'Finish 1 run (or reach Lv 6)',
+    tagline: 'Koregaon Park · Bamboo & nali mist',
+    unlockHint: 'Beat DEV or hit Lv 10 in BHS',
     bgPrimary: '#eaf7dc',
     bgSecondary: '#d6efc4',
     gridLine: 'rgba(74, 124, 52, 0.08)',
@@ -41,8 +41,8 @@ export const MAPS: Record<MapId, MapDef> = {
   fc_road: {
     id: 'fc_road',
     name: 'FC Road & Campus',
-    tagline: 'Shivajinagar · #अद्वितीय PUNE & chalk proofs',
-    unlockHint: 'Reach Loop 1 (or beat Dev once)',
+    tagline: 'Shivajinagar · #अद्वितीय PUNE',
+    unlockHint: 'Beat VIRAL or Lv 12 in Osho',
     bgPrimary: '#e5f8ee',
     bgSecondary: '#d4f2e8',
     gridLine: 'rgba(34, 118, 96, 0.09)',
@@ -59,8 +59,8 @@ export const MAPS: Record<MapId, MapDef> = {
   streets_of_europe: {
     id: 'streets_of_europe',
     name: 'Streets of Europe',
-    tagline: 'Lanterns · Yellow dress date night',
-    unlockHint: 'Reach Lv 10 (or discover 15 Codex entries)',
+    tagline: 'Warm lanterns · Yellow dress night',
+    unlockHint: 'Beat False ∞ or Lv 14 in FC Rd',
     bgPrimary: '#fff5da',
     bgSecondary: '#fde7d3',
     gridLine: 'rgba(180, 120, 48, 0.09)',
@@ -69,7 +69,7 @@ export const MAPS: Record<MapId, MapDef> = {
     propColor: '#fbbf24',
     shadowColor: 'rgba(146, 64, 14, 0.15)',
     enemyPool: ['fraud_real', 'imaginary_i', 'pop_quiz', 'plain_milk', 'talking_backbench', 'missed_homework', 'late_assignment'],
-    bossId: 'false_infinity',
+    bossId: 'lantern_baron',
     feature: 'europe_lanterns',
     thumbnail: './assets/cutouts/europe-polaroid.jpg',
     musicKey: 311.13,
@@ -77,8 +77,8 @@ export const MAPS: Record<MapId, MapDef> = {
   phoenix_mall: {
     id: 'phoenix_mall',
     name: 'Phoenix Mall: Dec 31',
-    tagline: 'Viman Nagar · Marble slides & static wool shocks',
-    unlockHint: 'Reach Lv 15 (or survive 4 min)',
+    tagline: 'Viman Nagar · Static marble atrium',
+    unlockHint: 'Beat Lantern or Lv 16 in Europe',
     bgPrimary: '#fef6e4',
     bgSecondary: '#dff3f5',
     gridLine: 'rgba(20, 88, 96, 0.08)',
@@ -103,6 +103,9 @@ export function isMapUnlocked(
     devDefeated: number;
     bestLevel: number;
     bestTimeSec: number;
+    bossesDefeated?: string[];
+    mapBestLevel?: Partial<Record<MapId, number>>;
+    mapBestTimeSec?: Partial<Record<MapId, number>>;
     mapsWon: MapId[];
     discoveredWeapons: string[];
     discoveredTomes: string[];
@@ -112,15 +115,57 @@ export function isMapUnlocked(
   }
 ): boolean {
   if (mapId === 'bhs') return true;
-  if (mapId === 'osho_garden') return save.totalRuns >= 1 || save.bestLevel >= 6;
-  if (mapId === 'fc_road') return save.devDefeated > 0 || save.bestLevel >= 10 || save.mapsWon.includes('bhs');
-  const disc =
-    save.discoveredWeapons.length +
-    save.discoveredTomes.length +
-    save.discoveredRelics.length +
-    save.discoveredEnemies.length +
-    save.discoveredBosses.length;
-  if (mapId === 'streets_of_europe') return save.bestLevel >= 10 || disc >= 15 || save.mapsWon.includes('fc_road');
-  if (mapId === 'phoenix_mall') return save.bestLevel >= 15 || save.bestTimeSec >= 240 || save.mapsWon.includes('streets_of_europe');
+  const defeated = new Set(save.bossesDefeated ?? []);
+  const mLvl = save.mapBestLevel ?? {};
+  const mTime = save.mapBestTimeSec ?? {};
+
+  if (mapId === 'osho_garden') {
+    return (
+      save.devDefeated > 0 ||
+      defeated.has('dev') ||
+      (mLvl.bhs ?? 0) >= 10 ||
+      (mTime.bhs ?? 0) >= 150 ||
+      save.mapsWon.includes('bhs')
+    );
+  }
+  if (mapId === 'fc_road') {
+    return (
+      defeated.has('viral') ||
+      (mLvl.osho_garden ?? 0) >= 12 ||
+      (mTime.osho_garden ?? 0) >= 180 ||
+      save.mapsWon.includes('osho_garden')
+    );
+  }
+  if (mapId === 'streets_of_europe') {
+    return (
+      defeated.has('false_infinity') ||
+      (mLvl.fc_road ?? 0) >= 14 ||
+      (mTime.fc_road ?? 0) >= 210 ||
+      save.mapsWon.includes('fc_road')
+    );
+  }
+  if (mapId === 'phoenix_mall') {
+    return (
+      defeated.has('lantern_baron') ||
+      (mLvl.streets_of_europe ?? 0) >= 16 ||
+      (mTime.streets_of_europe ?? 0) >= 240 ||
+      save.mapsWon.includes('streets_of_europe')
+    );
+  }
   return false;
+}
+
+export function getMapUnlockStatus(
+  mapId: MapId,
+  save: {
+    mapBestLevel?: Partial<Record<MapId, number>>;
+    mapBestTimeSec?: Partial<Record<MapId, number>>;
+  }
+): string {
+  const mLvl = save.mapBestLevel ?? {};
+  if (mapId === 'osho_garden') return `BHS Lv ${mLvl.bhs ?? 0}/10 · or beat DEV`;
+  if (mapId === 'fc_road') return `Osho Lv ${mLvl.osho_garden ?? 0}/12 · or beat VIRAL`;
+  if (mapId === 'streets_of_europe') return `FC Rd Lv ${mLvl.fc_road ?? 0}/14 · or beat False ∞`;
+  if (mapId === 'phoenix_mall') return `Europe Lv ${mLvl.streets_of_europe ?? 0}/16 · or beat Lantern`;
+  return MAPS[mapId].unlockHint;
 }

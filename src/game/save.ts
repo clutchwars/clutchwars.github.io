@@ -1,10 +1,10 @@
-import { BOSSES, DEFAULT_DEV_ROASTS, OLD_DEFAULT_DEV_ROASTS } from './data/bosses.ts';
+import { BOSSES, DEFAULT_DEV_ROASTS, OLD_DEFAULT_DEV_ROASTS, VIRAL_ROASTS } from './data/bosses.ts';
 import { ENEMIES } from './data/enemies.ts';
 import { META_UPGRADES } from './data/meta.ts';
 import { RELIC_ORDER } from './data/relics.ts';
 import { TOME_ORDER } from './data/tomes.ts';
-import { WEAPON_ORDER } from './data/weapons.ts';
-import type { BossId, EnemyId, MapId, MetaUpgradeDef, RelicId, RunSummary, SaveData, TomeId, WeaponId } from './types.ts';
+import { EVOLUTION_ORDER, WEAPON_ORDER } from './data/weapons.ts';
+import type { BossId, DifficultyId, EnemyId, EvolutionId, MapId, MetaUpgradeDef, RelicId, RunSummary, SaveData, TomeId, WeaponId } from './types.ts';
 
 const SAVE_KEY = 'clutchwars_mod365_save_v1';
 const LEGACY_SAVE_KEY = 'clutchbonk_mod365_save_v1';
@@ -46,7 +46,12 @@ export function createDefaultSave(): SaveData {
     openedLetters: [],
     muted: false,
     musicEnabled: true,
+    difficulty: 'normal',
+    discoveredEvolutions: [],
     devRoastsCustom: [...DEFAULT_DEV_ROASTS],
+    viralRoastsCustom: [...VIRAL_ROASTS],
+    mapBestLevel: {},
+    mapBestTimeSec: {},
     history: [],
     bestLoopEver: 0,
     highestCombo: 0,
@@ -73,6 +78,10 @@ export function loadSave(): SaveData {
     const validRelics = new Set<string>(RELIC_ORDER);
     const validEnemies = new Set<string>(Object.keys(ENEMIES));
     const validBosses = new Set<string>(Object.keys(BOSSES));
+    const validEvos = new Set<string>(EVOLUTION_ORDER);
+    const validDiff = parsed.difficulty === 'chill' || parsed.difficulty === 'normal' || parsed.difficulty === 'chaos'
+      ? parsed.difficulty
+      : 'normal';
     const discoveredWeapons = filterValid<WeaponId>(parsed.discoveredWeapons, validWeapons);
     if (!discoveredWeapons.includes('chafa_clutch')) discoveredWeapons.unshift('chafa_clutch');
     return {
@@ -84,6 +93,8 @@ export function loadSave(): SaveData {
       discoveredRelics: filterValid<RelicId>(parsed.discoveredRelics, validRelics),
       discoveredEnemies: filterValid<EnemyId>(parsed.discoveredEnemies, validEnemies),
       discoveredBosses: filterValid<BossId>(parsed.discoveredBosses, validBosses),
+      discoveredEvolutions: filterValid<EvolutionId>(parsed.discoveredEvolutions, validEvos),
+      difficulty: validDiff as DifficultyId,
       bossesDefeated: filterValid<BossId>(parsed.bossesDefeated, validBosses),
       mapsWon: Array.isArray(parsed.mapsWon) ? parsed.mapsWon : [],
       openedLetters: Array.isArray(parsed.openedLetters) ? parsed.openedLetters : [],
@@ -95,6 +106,12 @@ export function loadSave(): SaveData {
         const onlyOldDefaults = parsed.devRoastsCustom.every((line) => oldSet.has(line));
         return onlyOldDefaults ? [...DEFAULT_DEV_ROASTS] : parsed.devRoastsCustom;
       })(),
+      viralRoastsCustom:
+        Array.isArray(parsed.viralRoastsCustom) && parsed.viralRoastsCustom.length > 0
+          ? parsed.viralRoastsCustom
+          : [...VIRAL_ROASTS],
+      mapBestLevel: parsed.mapBestLevel && typeof parsed.mapBestLevel === 'object' ? { ...parsed.mapBestLevel } : {},
+      mapBestTimeSec: parsed.mapBestTimeSec && typeof parsed.mapBestTimeSec === 'object' ? { ...parsed.mapBestTimeSec } : {},
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, 12) : [],
     };
   } catch {
@@ -148,6 +165,8 @@ export function recordRunSummary(save: SaveData, summary: RunSummary): void {
   save.bestLoopEver = Math.max(save.bestLoopEver, summary.loopNumber);
   save.bestKills = Math.max(save.bestKills, summary.kills);
   save.highestCombo = Math.max(save.highestCombo, summary.maxCombo);
+  save.mapBestLevel[summary.mapId] = Math.max(save.mapBestLevel[summary.mapId] ?? 0, summary.level);
+  save.mapBestTimeSec[summary.mapId] = Math.max(save.mapBestTimeSec[summary.mapId] ?? 0, summary.timeSec);
   if (summary.devBeaten) save.devDefeated += 1;
   for (const b of summary.bossesKilled) uniqPush(save.bossesDefeated, b);
   if (summary.victory) uniqPush(save.mapsWon, summary.mapId as MapId);

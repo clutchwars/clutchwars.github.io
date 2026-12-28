@@ -220,4 +220,13 @@ export const VAULT_LETTERS: VaultLetterDef[] = [
     body: `One full loop around the calendar since that static-shock evening.\n\nYou switched branches to chase teaching, kept painting, kept laughing at dumb jokes, kept wading dangerously close to lake lotuses, and somehow made every month brighter than the last.\n\nHere's to Loop 2, Loop 3, and every chaotic integer after this. Happy Anniversary.`,
     check: (s: SaveData) => s.bossesDefeated.includes('midnight_clock') || s.mapsWon.includes('phoenix_mall'),
   },
+  {
+    id: 'viral_cardio',
+    title: 'Note #10 · VIRAL Skipped Leg Day',
+    conditionLabel: 'Defeat Boss: VIRAL',
+    icon: '🏋',
+    polaroid: './assets/cutouts/viral-face.png',
+    body: `You officially out-ran a guy whose entire budget goes into bike servicing, gym memberships, and ₹2000 protein tubs.\n\nStill waiting for someone to fulfill his only request: "ek ladki milva do achhi."`,
+    check: (s: SaveData) => s.bossesDefeated.includes('viral'),
+  },
 ];

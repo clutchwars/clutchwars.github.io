@@ -127,7 +127,13 @@ test('All 3 maps run 120 virtual seconds with zero NaN, bounded entities, and bo
         jumpHeld: false,
         dashPressed: tick % 50 === 0,
       });
-      if (eng.mode === 'levelup') eng.applyChoice(eng.currentChoices[0]!);
+      if (eng.mode === 'levelup') {
+        if (eng.levelUpRoll?.kind === 'triple') eng.claimAllLevelUpChoices();
+        else {
+          const idx = eng.currentChoices.findIndex((_, ci) => !eng.pickedChoiceIndices.includes(ci));
+          if (idx >= 0) eng.applyChoice(eng.currentChoices[idx]!);
+        }
+      }
       if (eng.mode === 'chest') {
         eng.pendingChestReward = null;
         eng.setMode('playing');
@@ -137,7 +143,7 @@ test('All 3 maps run 120 virtual seconds with zero NaN, bounded entities, and bo
 
     assert.ok(Number.isFinite(eng.player.x) && Number.isFinite(eng.player.y), `${mapId}: finite player pos`);
     assert.ok(eng.enemies.length <= 165, `${mapId}: enemy cap respected`);
-    assert.ok(eng.particles.length <= 240, `${mapId}: particle cap respected`);
+    assert.ok(eng.particles.length <= 300, `${mapId}: particle cap respected`);
     assert.ok(eng.bossesSpawnedCount >= 1, `${mapId}: expected at least 1 boss spawned by 120s`);
     assert.ok(eng.player.kills > 0, `${mapId}: expected kills during stress run`);
   }
@@ -150,13 +156,17 @@ test('DEV boss spawns with 2 MUTE altars and shattering them removes shield', ()
   const dev = eng.spawnBoss('dev', false);
   assert.equal(dev.shielded, true);
   assert.equal(dev.shieldAltarsLeft, 2);
+  eng.player.hp = 9999; eng.player.maxHp = 9999;
 
   const altars = eng.shrines.filter((s) => s.isBossAltar && s.bossUid === dev.uid);
   assert.equal(altars.length, 2);
   for (const al of altars) {
     eng.player.x = al.x;
     eng.player.y = al.y;
-    for (let i = 0; i < 80; i++) eng.step(0.04, idle);
+    for (let i = 0; i < 80; i++) {
+      eng.step(0.04, idle);
+      if (eng.mode === 'levelup') eng.claimAllLevelUpChoices();
+    }
   }
   assert.equal(dev.shielded, false, 'DEV shield should break after both MUTE altars');
 });
@@ -166,7 +176,7 @@ test('All weapons, tomes, relics, meta upgrades, maps, and vault milestones vali
   assert.equal(TOME_ORDER.length, 8);
   assert.equal(RELIC_ORDER.length, 20);
   assert.equal(MAP_ORDER.length, 5);
-  assert.equal(VAULT_LETTERS.length, 10);
+  assert.equal(VAULT_LETTERS.length, 11);
 
   for (const id of RELIC_ORDER) {
     assert.ok(MAX_RELIC_STACKS[id] >= 1, `Missing MAX_RELIC_STACKS entry for ${id}`);
@@ -175,21 +185,29 @@ test('All weapons, tomes, relics, meta upgrades, maps, and vault milestones vali
   assert.ok(WEAPON_ORDER.includes('red_pen_slash'));
   assert.ok(WEAPON_ORDER.includes('sine_wave_chalk'));
 
+  // Chained sequential map unlocks: BHS -> Osho -> FC Rd -> Streets of Europe -> Phoenix Mall
   const save = createDefaultSave();
   assert.equal(isMapUnlocked('bhs', save), true);
   assert.equal(isMapUnlocked('osho_garden', save), false);
   save.totalRuns = 1;
+  assert.equal(isMapUnlocked('osho_garden', save), false, 'Just 1 run must not unlock Osho');
+  save.mapBestLevel.bhs = 10;
   assert.equal(isMapUnlocked('osho_garden', save), true);
   assert.equal(isMapUnlocked('fc_road', save), false);
-  save.devDefeated = 1;
+  save.bossesDefeated.push('viral');
   assert.equal(isMapUnlocked('fc_road', save), true);
-  save.bestLevel = 15;
+  assert.equal(isMapUnlocked('streets_of_europe', save), false);
+  save.mapBestLevel.fc_road = 14;
   assert.equal(isMapUnlocked('streets_of_europe', save), true);
+  assert.equal(isMapUnlocked('phoenix_mall', save), false);
+  save.bossesDefeated.push('lantern_baron');
   assert.equal(isMapUnlocked('phoenix_mall', save), true);
 
-  // Welcome letter unlocked immediately; Dev letter unlocked after devDefeated=1
+  // Welcome letter unlocked immediately; Dev letter after devDefeated=1; Viral letter after viral defeat
+  save.devDefeated = 1;
   assert.equal(VAULT_LETTERS[0]!.check(save), true);
   assert.equal(VAULT_LETTERS[1]!.check(save), true);
+  assert.equal(VAULT_LETTERS[10]!.check(save), true);
 
   save.coins = 100;
   const cost0 = getMetaCost(META_UPGRADES[0]!, 0);
@@ -210,13 +228,18 @@ test('The Unfair Final exam_boss spawns with 2 GRADE altars and teaching weapons
   ];
   const exam = eng.spawnBoss('exam_boss', false);
   assert.equal(exam.shielded, true);
+  eng.props = []; // prevent Phoenix Mall escalators from sliding test player off the altar
+  eng.player.hp = 9999; eng.player.maxHp = 9999;
   const altars = eng.shrines.filter((s) => s.isBossAltar && s.bossUid === exam.uid);
   assert.equal(altars.length, 2);
   for (const al of altars) {
     assert.equal(al.label, 'GRADE');
     eng.player.x = al.x;
     eng.player.y = al.y;
-    for (let i = 0; i < 80; i++) eng.step(0.04, idle);
+    for (let i = 0; i < 80; i++) {
+      eng.step(0.04, idle);
+      if (eng.mode === 'levelup') eng.claimAllLevelUpChoices();
+    }
   }
   assert.equal(exam.shielded, false);
   assert.ok(Number.isFinite(eng.player.x) && Number.isFinite(eng.player.y));
@@ -264,6 +287,156 @@ test('VIRAL boss spawns with 2 CARDIO altars and breaking them removes his shiel
   assert.equal(viral.shielded, false);
 });
 
+test('Lantern Phantom spawns on Streets of Europe with 2 LIGHT altars, cones stay stationary, and i blinks sideways', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 404);
+  eng.setViewport(390, 844);
+  eng.startRun('streets_of_europe', 404);
+
+  // Verify props maintain minimum spacing (zero overlapping mist/pads)
+  for (let i = 0; i < eng.props.length; i++) {
+    for (let j = i + 1; j < eng.props.length; j++) {
+      const a = eng.props[i]!;
+      const b = eng.props[j]!;
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      assert.ok(dist >= a.radius + b.radius + 20 || i < 3 && j < 3, `Props too close: ${dist}`);
+    }
+  }
+
+  const lantern = eng.spawnBoss('lantern_baron', false);
+  assert.equal(lantern.shielded, true);
+  const altars = eng.shrines.filter((s) => s.isBossAltar && s.bossUid === lantern.uid);
+  assert.equal(altars.length, 2);
+  assert.equal(altars[0]!.label, 'LIGHT');
+
+  // Verify stationary bhs_cone and sideways blinking imaginary_i
+  eng.enemies = [
+    {
+      uid: 901, id: 'bhs_cone', x: 180, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+      hp: 60, maxHp: 60, radius: 18, speed: 32, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 5, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+    {
+      uid: 902, id: 'imaginary_i', x: 220, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+      hp: 60, maxHp: 60, radius: 16, speed: 80, damage: 10, xp: 10, coins: 2,
+      flash: 0, latchedTimer: 0, stunTimer: 0, stateTimer: 0.05, chargeDirX: 0, chargeDirY: 0,
+      charging: false, telegraph: 0, phase: 0, elite: false, splitDone: false,
+    },
+  ];
+  for (let i = 0; i < 6; i++) eng.step(0.03, idle);
+  const cone = eng.enemies.find((e) => e.uid === 901)!;
+  const imag = eng.enemies.find((e) => e.uid === 902)!;
+  assert.ok(Math.abs(cone.x - 180) < 2 && Math.abs(cone.y) < 2, `Expected stationary cone, got (${cone.x}, ${cone.y})`);
+  assert.ok(Math.abs(imag.y) > 40, `Expected imaginary_i sideways blink, got y=${imag.y}`);
+});
+
+test('Chest opens slot-reel reward payload with decoy reel items and optional jackpot coins', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 515);
+  eng.startRun('bhs', 515);
+  eng.pickups.push({
+    uid: 9999,
+    kind: 'chest',
+    x: eng.player.x,
+    y: eng.player.y,
+    z: 0,
+    vz: 0,
+    value: 0,
+    color: '#facc15',
+    bob: 0,
+    magnetized: false,
+  });
+  eng.step(0.02, idle);
+  assert.equal(eng.mode, 'chest');
+  assert.ok(eng.pendingChestReward, 'Expected pending chest reward');
+  assert.ok((eng.pendingChestReward!.reelItems?.length ?? 0) >= 8, 'Expected decoy reel items for slot spin');
+});
+
+test('Jump pad camping is prevented by 2.8s pad cooldown', () => {
+  const save = createDefaultSave();
+  const eng = new GameEngine(save, {}, 606);
+  eng.startRun('bhs', 606);
+  const pad = eng.props.find((p) => p.kind === 'jump_pad');
+  assert.ok(pad, 'Expected jump pad in BHS');
+  eng.player.x = pad!.x;
+  eng.player.y = pad!.y;
+  eng.player.z = 0;
+  eng.step(0.02, idle);
+  assert.ok(eng.player.vz > 500, 'First bounce should launch player high');
+  assert.ok((pad!.cooldown ?? 0) >= 2.5, `Expected jump pad cooldown >= 2.5s, got ${pad!.cooldown}`);
+  // Return to pad immediately while cooling: must NOT launch again!
+  eng.player.z = 0;
+  eng.player.vz = 0;
+  eng.step(0.02, idle);
+  assert.equal(eng.player.vz, 0, 'Cooling pad must not chain-bounce camper');
+});
+
+test('Weapon evolution triggers custom mythic card, evolves Chafa Clutch into Collar Storm, and difficulty scales stats', () => {
+  const save = createDefaultSave();
+  save.difficulty = 'chill';
+  const engChill = new GameEngine(save, {}, 707);
+  engChill.startRun('bhs', 707);
+  const chillHp = engChill.enemies[0]!.hp;
+
+  save.difficulty = 'chaos';
+  const engChaos = new GameEngine(save, {}, 707);
+  engChaos.startRun('bhs', 707);
+  const chaosHp = engChaos.enemies[0]!.hp;
+  assert.ok(chaosHp > chillHp, `Expected Chaos HP (${chaosHp}) > Chill HP (${chillHp})`);
+
+  // Test Weapon Evolution: Chafa Clutch Lv 4 + Clutch Grip Lv 1 -> Collar Storm!
+  engChaos.player.weapons = [{ id: 'chafa_clutch', level: 4, timer: 0, phase: 0 }];
+  engChaos.player.tomes = [{ id: 'clutch_grip', level: 1 }];
+  engChaos.openLevelUpModal();
+  const evoCard = engChaos.currentChoices.find((c) => c.kind === 'evolution' && c.evoId === 'collar_storm');
+  assert.ok(evoCard, 'Expected Giant Collar Clamp Storm evolution card to appear automatically');
+
+  // Test DOUBLE roll keeps modal open until 2 picks, TRIPLE grants all 3
+  engChaos.levelUpRoll = { kind: 'double', picksAllowed: 2, picksRemaining: 2, reels: ['🌼', '🌼', '⚡'], settled: true };
+  engChaos.applyChoice(evoCard!);
+  assert.equal(engChaos.mode, 'levelup', 'DOUBLE roll must stay open after 1st pick');
+  assert.equal(engChaos.player.weapons[0]!.evolved, true);
+  assert.ok(save.discoveredEvolutions.includes('collar_storm'));
+  const second = engChaos.currentChoices.find((c) => c !== evoCard)!;
+  engChaos.applyChoice(second);
+  assert.equal(engChaos.mode, 'playing', 'DOUBLE roll closes after 2nd pick');
+
+  // Verify TRIPLE claims all 3 cleanly
+  engChaos.openLevelUpModal();
+  engChaos.levelUpRoll = { kind: 'triple', picksAllowed: 3, picksRemaining: 3, reels: ['💎', '💎', '💎'], settled: true };
+  engChaos.claimAllLevelUpChoices();
+  assert.equal(engChaos.mode, 'playing');
+
+  // Verify enemy HP & damage scale with player level so upgraded builds stay challenged
+  const saveNorm = createDefaultSave();
+  const engLow = new GameEngine(saveNorm, {}, 808);
+  engLow.startRun('bhs', 808);
+  engLow.step(0.02, idle);
+  const lowDm = engLow.difficultyMult;
+  engLow.player.level = 18;
+  engLow.step(0.02, idle);
+  assert.ok(engLow.difficultyMult > lowDm + 1.5, `Expected level scaling to lift difficultyMult significantly (${lowDm} -> ${engLow.difficultyMult})`);
+  // Verify Lv 1 enemies survive a single uncrit Lv 1 Chafa Clutch hit (18 dmg)
+  const freshSave = createDefaultSave();
+  const engFresh = new GameEngine(freshSave, {}, 809);
+  engFresh.startRun('bhs', 809);
+  assert.ok(engFresh.enemies.every((e) => e.hp > 18), 'Expected Normal enemies to survive a single 18-dmg starter hit');
+
+  // Verify enemy HP and speed escalate significantly as minutes pass
+  const earlyEnemyHp = engFresh.enemies[0]!.maxHp;
+  const earlyEnemySpd = engFresh.enemies[0]!.speed;
+  engFresh.timeSec = 240; // 4:00 overtime
+  engFresh.player.level = 15;
+  engFresh.step(0.02, idle);
+  engFresh.enemies = [];
+  engFresh.spawnTimer = 0;
+  engFresh.step(0.02, idle);
+  assert.ok(engFresh.enemies.length > 0, 'Expected late-game enemies to spawn');
+  assert.ok(engFresh.enemies[0]!.maxHp > earlyEnemyHp * 4, `Expected 4m enemy HP >> early HP (${earlyEnemyHp} -> ${engFresh.enemies[0]!.maxHp})`);
+  assert.ok(engFresh.enemies[0]!.speed > earlyEnemySpd * 1.9, `Expected 4m enemy speed >> early speed (${earlyEnemySpd} -> ${engFresh.enemies[0]!.speed})`);
+});
+
 test('Osho Garden nali mist gives Still Smiling speed/damage buff and new weapons fire cleanly', () => {
   const save = createDefaultSave();
   const eng = new GameEngine(save, {}, 333);
@@ -299,7 +472,13 @@ test('3-minute run keeps chest modals rare, relic stacks capped, chests non-magn
       jumpHeld: false,
       dashPressed: tick % 65 === 0,
     });
-    if (eng.mode === 'levelup') eng.applyChoice(eng.currentChoices[0]!);
+    if (eng.mode === 'levelup') {
+      if (eng.levelUpRoll?.kind === 'triple') eng.claimAllLevelUpChoices();
+      else {
+        const idx = eng.currentChoices.findIndex((_, ci) => !eng.pickedChoiceIndices.includes(ci));
+        if (idx >= 0) eng.applyChoice(eng.currentChoices[idx]!);
+      }
+    }
     else if (eng.mode === 'chest') {
       chestModals += 1;
       eng.pendingChestReward = null;

@@ -111,7 +111,33 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private getMapArtPath(mapId: GameEngine['mapId']): string {
+    switch (mapId) {
+      case 'bhs': return './assets/maps/bhs-map.jpg';
+      case 'osho_garden': return './assets/maps/osho-map.jpg';
+      case 'fc_road': return './assets/maps/fc-road-map.jpg';
+      case 'streets_of_europe': return './assets/maps/europe-map.jpg';
+      case 'phoenix_mall': return './assets/maps/phoenix-map.jpg';
+    }
+  }
+
   private drawFloorPattern(ctx: CanvasRenderingContext2D, engine: GameEngine, w: number, h: number, t: number): void {
+    const mapArt = this.getImg(this.getMapArtPath(engine.mapId));
+    if (mapArt) {
+      // Soft outer bleed beyond arena bounds so wide screens never show hard edges
+      ctx.fillStyle = MAPS[engine.mapId].bgSecondary;
+      ctx.fillRect(engine.camX - w * 0.75, engine.camY - h * 0.75, w * 1.5, h * 1.5);
+      // Full illustrated pastel neighborhood painted seamlessly across the playable arena!
+      ctx.drawImage(mapArt, -HALF_WORLD, -HALF_WORLD, WORLD_SIZE, WORLD_SIZE);
+      // Subtle warm clarity veil so enemies, shrines, XP gems & projectiles pop without washing out the watercolor art!
+      ctx.fillStyle = 'rgba(255, 250, 246, 0.07)';
+      ctx.fillRect(-HALF_WORLD, -HALF_WORLD, WORLD_SIZE, WORLD_SIZE);
+      if (engine.mapId === 'bhs') {
+        this.drawBhsCenterPlaza(ctx, t);
+      }
+      return;
+    }
+
     const map = MAPS[engine.mapId];
     const step = engine.mapId === 'phoenix_mall' ? 78 : engine.mapId === 'streets_of_europe' ? 72 : 66;
     const minX = Math.floor((engine.camX - w / 2 - step) / step) * step;
@@ -427,6 +453,107 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawBhsCenterPlaza(ctx: CanvasRenderingContext2D, t: number): void {
+    // Harmonious pastel watercolor cobblestone medallion so BHS spawn (0,0) feels rich like Europe & Phoenix!
+    ctx.save();
+    ctx.translate(0, 0);
+    // Warm sunlit radial base glow
+    const bg = ctx.createRadialGradient(0, 0, 18, 0, 0, 290);
+    bg.addColorStop(0, 'rgba(243, 224, 248, 0.34)');
+    bg.addColorStop(0.55, 'rgba(254, 235, 222, 0.22)');
+    bg.addColorStop(1, 'rgba(254, 235, 222, 0)');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(0, 0, 290, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer scalloped stone ring + radiating cobblestone bricks
+    const outerR = 232;
+    ctx.strokeStyle = 'rgba(139, 92, 146, 0.28)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(139, 92, 146, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR - 18, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.strokeStyle = 'rgba(139, 92, 146, 0.18)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (outerR - 18), Math.sin(a) * (outerR - 18));
+      ctx.lineTo(Math.cos(a) * outerR, Math.sin(a) * outerR);
+      ctx.stroke();
+    }
+
+    // Inner muted lavender-rose compass star ring
+    ctx.fillStyle = 'rgba(255, 250, 246, 0.28)';
+    ctx.strokeStyle = 'rgba(168, 120, 178, 0.26)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 118, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.setLineDash([10, 8]);
+    ctx.strokeStyle = 'rgba(244, 114, 182, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 102, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 8-point subtle pastel pavement compass petals
+    ctx.fillStyle = 'rgba(216, 180, 232, 0.24)';
+    ctx.strokeStyle = 'rgba(139, 92, 146, 0.2)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 8; i++) {
+      ctx.save();
+      ctx.rotate((i / 8) * Math.PI * 2);
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.quadraticCurveTo(15, -52, 0, i % 2 === 0 ? -96 : -74);
+      ctx.quadraticCurveTo(-15, -52, 0, -18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Center warm dot
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.26)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Soft twinkling café-plaza fairy light bokeh points around the outer ring
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + 0.13;
+      const lx = Math.cos(a) * (outerR + 20);
+      const ly = Math.sin(a) * (outerR + 20);
+      const pulse = 0.22 + 0.12 * Math.sin(t * 2.1 + i * 1.4);
+      ctx.fillStyle = i % 2 === 0 ? `rgba(251, 191, 36, ${pulse})` : `rgba(244, 114, 182, ${pulse * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle arched district lettering painted straight onto the pavers
+    ctx.fillStyle = 'rgba(107, 68, 116, 0.34)';
+    ctx.font = '700 11px "Fredoka", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BALEWADI HIGH ST · PUNE', 0, 152);
+    ctx.fillText('✦  BANER  ✦', 0, -152);
+    ctx.restore();
+  }
+
   private drawDistrictBadge(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, color: string): void {
     ctx.save();
     ctx.translate(x, y);
@@ -462,46 +589,61 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(pr.x, pr.y);
       if (pr.kind === 'jump_pad') {
-        const pulse = 1 + Math.sin(t * 5 + pr.uid) * 0.06;
+        const cd = pr.cooldown ?? 0;
+        const maxCd = pr.maxCooldown ?? 2.8;
+        const recharging = cd > 0;
+        const pulse = recharging ? 0.94 : 1 + Math.sin(t * 5 + pr.uid) * 0.06;
         ctx.scale(pulse, pulse);
         // Outer glow ring
         ctx.fillStyle = pr.color;
-        ctx.globalAlpha = 0.22;
+        ctx.globalAlpha = recharging ? 0.08 : 0.22;
         ctx.beginPath();
         ctx.arc(0, 0, pr.radius * 1.28, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = recharging ? 0.56 : 1;
         // 3D base rim
         ctx.fillStyle = 'rgba(36,20,48,0.28)';
         ctx.beginPath();
         ctx.ellipse(0, 7, pr.radius, pr.radius * 0.85, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = pr.color;
+        ctx.fillStyle = recharging ? '#cbd5e1' : pr.color;
         ctx.strokeStyle = this.ink;
         ctx.lineWidth = 3.2;
         ctx.beginPath();
         ctx.arc(0, 0, pr.radius, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        // Gloss arc + double bounce chevron
-        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, pr.radius - 7, Math.PI * 1.15, Math.PI * 1.75);
-        ctx.stroke();
-        const lift = Math.sin(t * 8 + pr.uid) * 2.5;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 3.2;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-9, 6 + lift);
-        ctx.lineTo(0, -4 + lift);
-        ctx.lineTo(9, 6 + lift);
-        ctx.moveTo(-6, -2 + lift);
-        ctx.lineTo(0, -10 + lift);
-        ctx.lineTo(6, -2 + lift);
-        ctx.stroke();
+        if (recharging) {
+          // Crisp recharge arc showing when pad is bouncy again!
+          const pct = 1 - Math.min(1, cd / maxCd);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = pr.color;
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, pr.radius - 5, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+          ctx.stroke();
+        } else {
+          // Gloss arc + double bounce chevron
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, pr.radius - 7, Math.PI * 1.15, Math.PI * 1.75);
+          ctx.stroke();
+          const lift = Math.sin(t * 8 + pr.uid) * 2.5;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 3.2;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-9, 6 + lift);
+          ctx.lineTo(0, -4 + lift);
+          ctx.lineTo(9, 6 + lift);
+          ctx.moveTo(-6, -2 + lift);
+          ctx.lineTo(0, -10 + lift);
+          ctx.lineTo(6, -2 + lift);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
       } else if (pr.kind === 'static_rug') {
         const g = ctx.createLinearGradient(-pr.w / 2, -pr.h / 2, pr.w / 2, pr.h / 2);
         g.addColorStop(0, 'rgba(23, 102, 112, 0.28)');
@@ -625,42 +767,66 @@ export class GameRenderer {
         ctx.textAlign = 'center';
         ctx.fillText('🏮', 0, Math.sin(t * 2 + pr.uid) * 4);
       } else if (pr.kind === 'zebra_strip') {
-        ctx.fillStyle = 'rgba(30, 41, 59, 0.24)';
+        ctx.fillStyle = 'rgba(51, 65, 85, 0.14)';
         ctx.beginPath();
         ctx.roundRect(-pr.w / 2, -pr.h / 2, pr.w, pr.h, 8);
         ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
         for (let sx = -pr.w / 2 + 12; sx < pr.w / 2 - 12; sx += 28) {
-          ctx.fillRect(sx, -pr.h / 2 + 6, 14, pr.h - 12);
+          ctx.beginPath();
+          ctx.roundRect(sx, -pr.h / 2 + 6, 13, pr.h - 12, 3);
+          ctx.fill();
         }
       } else if (pr.kind === 'speed_breaker') {
+        ctx.fillStyle = 'rgba(36,20,48,0.14)';
+        ctx.beginPath();
+        ctx.roundRect(-pr.w / 2, -pr.h / 2 + 4, pr.w, pr.h, 10);
+        ctx.fill();
         ctx.fillStyle = pr.color;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 2.5;
+        ctx.globalAlpha = 0.88;
+        ctx.strokeStyle = 'rgba(36,20,48,0.72)';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.roundRect(-pr.w / 2, -pr.h / 2, pr.w, pr.h, 10);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#fff';
+        ctx.fillStyle = 'rgba(255,255,255,0.82)';
         for (let sx = -pr.w / 2 + 14; sx < pr.w / 2 - 14; sx += 26) {
-          ctx.fillRect(sx, -pr.h / 2 + 6, 12, pr.h - 12);
+          ctx.beginPath();
+          ctx.roundRect(sx, -pr.h / 2 + 5, 11, pr.h - 10, 3);
+          ctx.fill();
         }
+        ctx.globalAlpha = 1;
       } else {
-        // Chunky beveled 2.5D block obstacle
-        ctx.fillStyle = 'rgba(36,20,48,0.2)';
+        // Cozy painted planter / courtyard bench block that harmonizes with watercolor maps!
+        ctx.fillStyle = 'rgba(54, 34, 62, 0.16)';
         ctx.beginPath();
-        ctx.roundRect(-pr.w / 2, -pr.h / 2 + 8, pr.w, pr.h, 14);
+        ctx.roundRect(-pr.w / 2 + 2, -pr.h / 2 + 6, pr.w, pr.h, 13);
         ctx.fill();
         ctx.fillStyle = pr.color;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(36, 20, 48, 0.72)';
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.roundRect(-pr.w / 2, -pr.h / 2, pr.w, pr.h, 14);
+        ctx.roundRect(-pr.w / 2, -pr.h / 2, pr.w, pr.h, 13);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = 'rgba(255,255,255,0.34)';
+        // Inner soil/cushion inset + subtle leaf tufts
+        ctx.fillStyle = 'rgba(255, 250, 244, 0.42)';
         ctx.beginPath();
-        ctx.roundRect(-pr.w / 2 + 6, -pr.h / 2 + 5, pr.w - 12, pr.h * 0.32, 8);
+        ctx.roundRect(-pr.w / 2 + 6, -pr.h / 2 + 6, pr.w - 12, pr.h - 12, 8);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(134, 197, 118, 0.72)';
+        const rx = Math.max(8, pr.w * 0.19);
+        const ry = Math.max(7, pr.h * 0.22);
+        ctx.beginPath();
+        ctx.arc(-pr.w * 0.2, 0, rx, 0, Math.PI * 2);
+        ctx.arc(pr.w * 0.18, -2, ry, 0, Math.PI * 2);
+        ctx.arc(0, 4, Math.min(rx, ry) * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.beginPath();
+        ctx.arc(-pr.w * 0.22, -3, rx * 0.38, 0, Math.PI * 2);
+        ctx.arc(pr.w * 0.15, -5, ry * 0.38, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -703,6 +869,20 @@ export class GameRenderer {
       }
       ctx.restore();
     }
+  }
+
+  private getAltarIcon(label: string): string {
+    return label === 'CARDIO'
+      ? '🏋'
+      : label === 'LIGHT'
+      ? '🏮'
+      : label === 'GRADE'
+      ? '📝'
+      : label === 'ℤ-PROOF'
+      ? 'ℤ'
+      : label === 'WRAP'
+      ? '🎆'
+      : '🔇';
   }
 
   private drawShrines(ctx: CanvasRenderingContext2D, engine: GameEngine, t: number): void {
@@ -764,7 +944,7 @@ export class GameRenderer {
       ctx.font = '20px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(s.isBossAltar ? '🔇' : iconMap[s.kind], 0, -9 + bob);
+      ctx.fillText(s.isBossAltar ? this.getAltarIcon(s.label) : iconMap[s.kind], 0, -9 + bob);
 
       ctx.font = '800 10px "Nunito", sans-serif';
       const tw = ctx.measureText(s.label).width + 14;
@@ -912,6 +1092,19 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, -p.z - 8, p.radius + 10 + Math.sin(t * 16) * 3, 0, Math.PI * 2);
       ctx.stroke();
+      // Animated mini static arcs crackling right around her!
+      ctx.strokeStyle = '#a5f3fc';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < (p.staticCharge >= 100 ? 4 : 2); i++) {
+        const a = t * 8 + i * (Math.PI / 2);
+        const r0 = p.radius + 6;
+        const r1 = p.radius + 18 + Math.sin(t * 32 + i) * 4;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r0, -p.z - 8 + Math.sin(a) * r0);
+        ctx.lineTo(Math.cos(a + 0.18) * (r0 + 7), -p.z - 8 + Math.sin(a + 0.18) * (r0 + 7));
+        ctx.lineTo(Math.cos(a + 0.08) * r1, -p.z - 8 + Math.sin(a + 0.08) * r1);
+        ctx.stroke();
+      }
     }
 
     if ((p.relics.mandala_blessing ?? 0) > 0) {
@@ -1556,12 +1749,16 @@ export class GameRenderer {
       ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
       const devImg = this.getImg('./assets/cutouts/dev-face.png');
-      if (devImg && !hit) {
+      if (devImg) {
         ctx.save();
         ctx.beginPath();
         ctx.arc(0, 0, r - 4, 0, Math.PI * 2);
         ctx.clip();
         ctx.drawImage(devImg, -r + 2, -r + 2, (r - 2) * 2, (r - 2) * 2);
+        if (hit) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+          ctx.fillRect(-r, -r, r * 2, r * 2);
+        }
         ctx.restore();
         // Crooked villain sunglasses with glowing red glint aligned cleanly over his eyes!
         ctx.save();
@@ -1623,7 +1820,7 @@ export class GameRenderer {
       ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
       const viralImg = this.getImg('./assets/cutouts/viral-face.png');
-      if (viralImg && !hit) {
+      if (viralImg) {
         ctx.save();
         ctx.beginPath();
         ctx.arc(0, 0, r - 4, 0, Math.PI * 2);
@@ -1634,6 +1831,10 @@ export class GameRenderer {
         ctx.fillRect(-r, -25, r * 2, 9);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(-r, -22, r * 2, 2.5);
+        if (hit) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+          ctx.fillRect(-r, -r, r * 2, r * 2);
+        }
         ctx.restore();
       } else {
         this.drawAngryEyes(ctx, 0, -6, 14, '#fef08a', '#0c4a6e', true);
@@ -1651,6 +1852,55 @@ export class GameRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('VIRAL', 0, r);
+    } else if (b.id === 'lantern_baron') {
+      // Orbiting warm courtyard mini-lanterns!
+      for (let i = 0; i < 4; i++) {
+        const a = t * 1.8 + (i / 4) * Math.PI * 2;
+        const lx = Math.cos(a) * (r + 20);
+        const ly = Math.sin(a) * (r + 20);
+        const lg = ctx.createRadialGradient(lx, ly, 2, lx, ly, 16);
+        lg.addColorStop(0, 'rgba(253, 224, 71, 0.85)');
+        lg.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.fillStyle = lg;
+        ctx.beginPath(); ctx.arc(lx, ly, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f97316';
+        ctx.strokeStyle = this.ink;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(lx, ly, 6, 8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      // Grand ornate golden-amber balloon lantern body!
+      const bg = ctx.createRadialGradient(-r * 0.25, -r * 0.28, 6, 0, 0, r * 1.05);
+      bg.addColorStop(0, hit ? '#fff' : '#fef08a');
+      bg.addColorStop(0.55, hit ? '#fff' : '#f59e0b');
+      bg.addColorStop(1, hit ? '#fff' : '#b45309');
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath(); ctx.ellipse(0, -2, r * 0.94, r * 1.05, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Scalloped lantern vertical ribs
+      ctx.strokeStyle = 'rgba(120, 53, 15, 0.35)';
+      ctx.lineWidth = 2.4;
+      for (const rx of [-r * 0.48, 0, r * 0.48]) {
+        ctx.beginPath();
+        ctx.ellipse(0, -2, Math.max(4, Math.abs(rx)), r * 1.02, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // Top brass finial cap & dangling tassel basket
+      ctx.fillStyle = '#78350f';
+      ctx.strokeStyle = this.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(-18, -r - 8, 36, 12, 5); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(-14, r - 6, 28, 12, 4); ctx.fill(); ctx.stroke();
+      this.drawAngryEyes(ctx, 0, -10, 15, '#fef08a', '#9a3412', true);
+      this.drawJaggedMouth(ctx, 0, 14, 38, 5);
+      ctx.fillStyle = '#78350f';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.roundRect(-34, r - 2, 68, 18, 9); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = '900 10.5px "Fredoka", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('LANTERN', 0, r + 7);
     } else if (b.id === 'false_infinity') {
       // Orbiting corrupted shards
       for (let i = 0; i < 6; i++) {
@@ -1772,7 +2022,7 @@ export class GameRenderer {
     }
 
     // Boss HP bar positioned cleanly above horns / crowns / Tesla spires / gears!
-    const barY = b.id === 'dev' ? -r - 66 : b.id === 'viral' ? -r - 50 : -r - 44;
+    const barY = b.id === 'dev' ? -r - 66 : b.id === 'viral' || b.id === 'lantern_baron' ? -r - 52 : -r - 44;
     const bw = 104;
     ctx.fillStyle = 'rgba(36,20,48,0.8)';
     ctx.beginPath();
@@ -1790,7 +2040,7 @@ export class GameRenderer {
     for (const b of engine.bosses) {
       if (b.speechTimer <= 0 || !b.speechText) continue;
       const bob = Math.sin(t * 3.8) * 6;
-      const baseTop = b.id === 'dev' ? -b.radius - 108 : b.id === 'viral' ? -b.radius - 92 : -b.radius - 86;
+      const baseTop = b.id === 'dev' ? -b.radius - 108 : b.id === 'viral' || b.id === 'lantern_baron' ? -b.radius - 94 : -b.radius - 86;
       ctx.save();
       ctx.translate(b.x, b.y - b.z + bob);
       ctx.font = '800 11.5px "Nunito", sans-serif';
@@ -1880,10 +2130,56 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(pr.x, pr.y - pr.z);
 
+      // Crisp tinted halo & thin velocity ribbon (keeps enemies readable, unique color per evolution!)
+      if (!pr.fromEnemy) {
+        const sp = Math.hypot(pr.vx, pr.vy);
+        if (sp > 60) {
+          const ang = Math.atan2(pr.vy, pr.vx);
+          const streak = Math.min(22, sp * 0.042);
+          ctx.save();
+          ctx.rotate(ang);
+          ctx.globalAlpha = pr.evolved ? 0.24 : 0.16;
+          ctx.strokeStyle = pr.evolved ? pr.accent : pr.color;
+          ctx.lineWidth = Math.max(3, Math.min(9, pr.radius * 0.55));
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-streak, 0);
+          ctx.lineTo(0, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (pr.evolved) {
+          // Unique crisp colored evolution ring (no blinding whiteout!)
+          ctx.save();
+          ctx.globalAlpha = 0.14;
+          ctx.fillStyle = pr.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(26, pr.radius * 1.4), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 0.72;
+          ctx.strokeStyle = pr.color;
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(25, pr.radius * 1.32), t * 4, t * 4 + Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.globalAlpha = 0.13;
+          ctx.fillStyle = pr.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(22, pr.radius * 1.24), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
       const cutoutImg = this.getImg(pr.cutout);
       if (cutoutImg) {
         ctx.rotate(pr.rot);
-        const sz = pr.radius * 2.3;
+        const sz = Math.min(44, pr.radius * 2.05);
         ctx.drawImage(cutoutImg, -sz / 2, -sz / 2, sz, sz);
       } else if (pr.fromEnemy) {
         const pulse = 1 + Math.sin(t * 16 + pr.uid) * 0.14;
@@ -2065,6 +2361,18 @@ export class GameRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('💗', 0, 0);
+      } else if (pt.shape === 'star') {
+        const s = pt.size * (0.55 + a * 0.65);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2;
+          const rad = i % 2 === 0 ? s * 1.35 : s * 0.48;
+          if (i === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+          else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+        }
+        ctx.closePath();
+        ctx.fill();
       } else {
         ctx.fillStyle = pt.color;
         ctx.beginPath();
@@ -2141,7 +2449,7 @@ export class GameRenderer {
         x: s.x,
         y: s.y,
         color: s.color,
-        icon: s.isBossAltar ? '🔇' : s.kind === 'charge' ? '✨' : s.kind === 'hot_choc' ? '🍫' : s.kind === 'greed' ? '💎' : s.kind === 'anvil' ? '🔨' : '🔔',
+        icon: s.isBossAltar ? this.getAltarIcon(s.label) : s.kind === 'charge' ? '✨' : s.kind === 'hot_choc' ? '🍫' : s.kind === 'greed' ? '💎' : s.kind === 'anvil' ? '🔨' : '🔔',
         dist: Math.hypot(s.x - engine.player.x, s.y - engine.player.y),
         rank: s.isBossAltar ? 1 : 2,
       });
